@@ -19,6 +19,7 @@ class Review:
         from src.ops.ui import button,label,panel
         self.vault = Vault(root)
         self.source = None
+        self.previews = {}
         self.notice = button("",self.open_pending,True)
         self.missed = button("Báo bỏ sót",self.report_missed)
         self.missed.setEnabled(False)
@@ -54,7 +55,8 @@ class Review:
             self.photos.append(photo)
             strip.addWidget(photo,1)
         self.review_body.addLayout(strip)
-        self.review_body.addWidget(label("Ba mốc gần nhất có sẵn  ·  Đã che mặt  ·  Có thể trùng khi video ngắn","muted"))
+        self.photo_mode = label("","muted")
+        self.review_body.addWidget(self.photo_mode)
         self.note = QLineEdit()
         self.note.setMaxLength(400)
         self.note.setPlaceholderText("Ghi chú tình huống, tránh thông tin định danh")
@@ -88,6 +90,8 @@ class Review:
 
     def expire(self):
         self.vault.purge()
+        now = datetime.now().timestamp()
+        self.previews = {k:v for k,v in self.previews.items() if v[0]>now}
         if any(datetime.now().timestamp()>=r["expires"] for r in self.records):
             self.refresh()
 
@@ -128,11 +132,18 @@ class Review:
             b.setEnabled(editable)
         self.acknowledge.setEnabled(editable and not row["ack"])
         self.note.setText(row["note"] if row else "")
+        preview = None if not row or self.toggles["safe"].isChecked() else self.previews.get(row["id"])
+        mode = "Ảnh gốc trong RAM" if preview else "Ảnh đã che mặt"
+        self.photo_mode.setText(f"{mode}    ·    Chỉ lưu ảnh đã che mặt    ·    Các mốc có thể trùng khi video ngắn" if row else "")
         for i,w in enumerate(self.photos):
             w.clear()
             if row:
-                p = QPixmap()
-                p.loadFromData(b64decode(row["images"][i]),"JPG")
+                if preview:
+                    from src.ops.ui import pixmap
+                    p = pixmap(preview[1][i])
+                else:
+                    p = QPixmap()
+                    p.loadFromData(b64decode(row["images"][i]),"JPG")
                 w.setPixmap(p.scaled(262,150,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         if row:
             name = "Người dùng báo bỏ sót" if row["kind"]=="MANUAL" else "Tình huống cần xem"
@@ -162,7 +173,12 @@ class Review:
         self.refresh()
         self.queue.setCurrentRow(-1)
 
-    def receive(self,event,images):
+    def capture_event(self,event,start):
+        images = self.buffer.evidence(event,start)
+        preview = self.buffer.preview(event,start)
+        return self.receive(event,images,preview)
+
+    def receive(self,event,images,preview=None):
         if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL"):
             return
         if self.source is None:
@@ -172,6 +188,10 @@ class Review:
         if not key:
             return None
         existing = self.vault.read(key)
+        if preview and existing["start"]==event.start and existing["kind"]==event.stage:
+            self.previews[key] = (existing["expires"],preview)
+            if len(self.previews)>32:
+                self.previews.pop(next(iter(self.previews)))
         if event.stage=="MANUAL":
             self.buttons.button(2).click()
         self.filter.setCurrentIndex(1 if existing["decision"] else 0)
@@ -190,7 +210,7 @@ class Review:
         d = next((x for x in self.ranked if x.key==key),None)
         x = tensor(d.history) if d and len(d.history)>=10 else None
         event = Observation(key or (),self.time,"manual","MANUAL",features=x)
-        self.receive(event,self.buffer.evidence(event,max(0,self.time-2.5)))
+        self.capture_event(event,max(0,self.time-2.5))
 
     def update_review(self):
         key = self.review_pair.currentData()
@@ -203,4 +223,4 @@ class Review:
         self.missed.setEnabled(True)
         for event in self.events:
             if event.stage in ("RED_CONFIRMED","YELLOW_LOG"):
-                self.receive(event,self.buffer.evidence(event,event.start))
+                self.capture_event(event,event.start)

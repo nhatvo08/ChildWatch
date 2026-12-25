@@ -38,12 +38,12 @@ Chỉ chạy `src.ingest.sources` khi được phép sử dụng [AIRTLab](https
 
 ## Sử dụng trên máy đã thiết lập
 
-Mở `start.cmd` trong thư mục này. Nhấn **Dùng video mẫu** hoặc **Mở video**, sau đó nhấn **Phát**. Mặc định chỉ hiện khung xương. Bật **Nền đã che mặt** để xem nền giảm chi tiết. Nếu che mặt lỗi, nền chuyển đen. Không sử dụng video thật có người chưa đồng thuận.
+Mở `start.cmd` trong thư mục này. Nhấn **Dùng video mẫu** hoặc **Mở video**, sau đó nhấn **Phát**. Theo yêu cầu thử trên PC, mặc định xem hình ảnh gốc không che mặt. Bật **Che mặt khi xem** để chỉ xem nền giảm chi tiết và ảnh xác minh đã che. Tắt **Hình ảnh video** để xem riêng khung xương. Nếu lớp che lỗi, bản lưu hiện ảnh đen. Không sử dụng video thật có người chưa đồng thuận.
 
 1. Khi vượt ngưỡng, ứng dụng báo đang kiểm tra thêm. Sau kiểm chứng, xem **Cần xác minh**. Tình huống ưu tiên cao tạm dừng phát, nhật ký vàng không phát còi. Dùng **Báo bỏ sót** và chọn cặp nếu quan sát được tình huống bỏ qua.
-2. Kiểm tra ba ảnh đã che mặt, chọn **Có bạo lực**, **Không có bạo lực** hoặc **Không chắc**. **Đã xem** chỉ ghi nhận đã mở. Không phản hồi sẽ không tạo nhãn.
+2. Kiểm tra ba ảnh với khung đánh dấu cặp, chọn **Có bạo lực**, **Không có bạo lực** hoặc **Không chắc**. **Đã xem** chỉ ghi nhận đã mở. Không phản hồi sẽ không tạo nhãn.
 3. Vào **Xác minh → Lịch sử**, chọn sự kiện rõ ràng, duyệt quyền và đúng cặp trước khi **Duyệt mẫu**. Dùng **Thu hồi** để loại mẫu. Các tệp nguồn nghiên cứu đã lập chỉ mục bị chặn. Video đổi mã hoặc cắt lại vẫn cần người kiểm tra nguồn.
-4. Dữ liệu tình huống và khung xương nằm trong SQLite với nội dung mã hóa Windows DPAPI theo tài khoản. Mã mục và thời hạn là metadata. Hết hạn 14 ngày, dọn lúc mở hoặc khi app chạy, kể cả ứng viên cục bộ. Không lưu video gốc vào hàng đợi. Nguồn có sẵn trên máy vẫn do người dùng quản lý.
+4. Dữ liệu tình huống và khung xương nằm trong SQLite với nội dung mã hóa Windows DPAPI theo tài khoản. Mã mục và thời hạn là metadata. Hết hạn 14 ngày, dọn lúc mở hoặc khi app chạy, kể cả ứng viên cục bộ. Không lưu video gốc vào hàng đợi. Ảnh xem gốc chỉ ở RAM cho tối đa 32 sự kiện gần nhất của video đang mở, xóa khi đóng hoặc nạp lại video. Ảnh đọc lại từ kho đều đã qua lớp che. Nguồn có sẵn trên máy vẫn do người dùng quản lý.
 5. Khi đã có cả hai lớp và được phép thử, `python -m src.temporal.feedback candidate` chỉ tinh chỉnh lớp cuối với dữ liệu nền AIRTLab. Ứng viên mã hóa riêng, chưa được kích hoạt. Bản PC chưa vận hành học lại cấp 2 hay tự triển khai. Chính sách so sánh Bộ Vàng trong mã chỉ là điều kiện tối thiểu.
 
 ## Bố trí theo mục 6.1

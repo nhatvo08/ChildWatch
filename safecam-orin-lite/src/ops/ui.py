@@ -101,7 +101,7 @@ class Window(Review,QWidget):
         self.resize(1310, 800)
         self.setStyleSheet(STYLE)
         self.fps = config()["fps"]
-        self.path = self.stream = None
+        self.path = self.stream = self.original = None
         self.playing = self.busy = False
         self.time, self.count = 0., 0
         self.timer = QTimer(self, singleShot=True)
@@ -171,7 +171,8 @@ class Window(Review,QWidget):
         self.details.addWidget(label("LỚP HIỂN THỊ","label"))
         self.toggles = {}
         for key, title in [("bone","Khung xương"),("track","ID tạm thời"),
-                           ("trail","Quỹ đạo"),("box","Khung người"),("pair","Liên kết cặp"),("safe","Nền đã che mặt")]:
+                           ("trail","Quỹ đạo"),("box","Khung người"),("pair","Liên kết cặp"),
+                           ("video","Hình ảnh video"),("safe","Che mặt khi xem")]:
             check = QCheckBox(title)
             check.setChecked(key!="safe")
             check.toggled.connect(self.render)
@@ -268,7 +269,10 @@ class Window(Review,QWidget):
         self.pause()
         if self.stream:
             self.stream.close()
-        self.source = None
+        self.source = self.original = None
+        self.previews.clear()
+        for photo in self.photos:
+            photo.clear()
         self.missed.setEnabled(False)
         self.tracker, self.pairs = Tracker(self.fps), Pairs()
         self.people, self.ranked = [], []
@@ -291,11 +295,18 @@ class Window(Review,QWidget):
         start = perf_counter()
         try:
             self.time, image = next(self.stream)
-            pending = self.face_pool.submit(self.privacy.faces,image)
-            boxes = detector()(image)
-            self.safe = self.privacy.apply(image,boxes,pending)
+            self.original = image
+            need_mask = self.time+1e-6 >= self.buffer.due or self.toggles["safe"].isChecked()
+            pending = self.face_pool.submit(self.privacy.faces,image) if need_mask else None
+            boxes = self.boxes = detector()(image)
+            if need_mask:
+                self.safe = self.privacy.apply(image,boxes,pending)
+            else:
+                self.safe = None
+                # Age the previous masks even if this frame is never recorded.
+                self.privacy.recent.append(np.zeros(image.shape[:2],np.uint8))
             self.people = self.tracker.update(self.time,boxes)
-            self.buffer.add(self.time,self.safe,self.people)
+            self.buffer.add(self.time,self.safe,self.people,preview=image)
             self.count = len(self.people)
             self.ranked = self.pairs.step(self.time,self.people)
             self.events = self.monitor.tick(self.time,self.ranked)
@@ -307,7 +318,7 @@ class Window(Review,QWidget):
             if any(s.stage=="YELLOW_WATCH" for s in self.monitor.states.values()):
                 self.indicator.setText("Vượt ngưỡng · Đang kiểm tra thêm")
             if self.privacy.failed:
-                self.indicator.setText("Lỗi che mặt · Đã ẩn nền")
+                self.indicator.setText("Lỗi che mặt · Đã chặn ảnh lưu")
             self.signal.append((max((p.impulse for p in self.ranked),default=0),
                                 max(scores,default=0)))
             self.render()
@@ -328,7 +339,7 @@ class Window(Review,QWidget):
             self.controls(False)
             self.status.setText("Đã phát hết video")
             for event in self.monitor.finish():
-                self.receive(event,self.buffer.evidence(event,event.start))
+                self.capture_event(event,event.start)
         except Exception as error:
             self.pause()
             self.controls(False)
@@ -341,8 +352,10 @@ class Window(Review,QWidget):
             return
         img = np.full((384,672,3),(51,44,17),np.uint8)
         show = {k:w.isChecked() for k,w in self.toggles.items()}
-        if show["safe"]:
-            img = self.safe.copy()
+        if show["video"] and self.original is not None:
+            if show["safe"] and self.safe is None:
+                self.safe = self.privacy.apply(self.original,self.boxes)
+            img = self.safe.copy() if show["safe"] else self.original.copy()
         centers = {}
         for p in self.people:
             color = [(156,234,84),(88,190,255),(245,173,148)][p.track%3]
@@ -378,5 +391,13 @@ class Window(Review,QWidget):
         self.pause()
         if self.stream:
             self.stream.close()
+        self.sweep.stop()
+        self.original = None
+        self.canvas.clear()
+        self.previews.clear()
+        for photo in self.photos:
+            photo.clear()
+        if hasattr(self,"buffer"):
+            self.buffer.local.clear()
         self.face_pool.shutdown(wait=True,cancel_futures=True)
         super().closeEvent(event)
