@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from functools import cache
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter,time
 
 import cv2
 import numpy as np
@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
 from src.ops.lab import config
 from src.notify.review import Review
 from src.ops.metrics_ui import Metrics,V3_LABEL
+from src.ops.training_ui import TrainingUI
+from src.temporal import trials
 from src.temporal.inference import network,score
 from src.temporal.train import V2,V3
 from src.perception.pipeline import Pipeline
@@ -90,7 +92,7 @@ def detector():
     return Pose()
 
 
-class Window(Review,Metrics,QWidget):
+class Window(Review,Metrics,TrainingUI,QWidget):
     def __init__(self,vault_dir=None):
         super().__init__()
         if "Segoe UI" not in QFontDatabase.families():
@@ -205,6 +207,8 @@ class Window(Review,Metrics,QWidget):
         self.viewer.addWidget(label("K   Xung lực tay       B   Tiếp xúc kéo dài / vây quanh       •   Cần người xác minh", "muted"))
         self.setup_metrics()
         self.setup_review(vault_dir)
+        self.trial_guard = None
+        self.setup_training()
         self.nav.addStretch()
         self.nav.addWidget(label("●   Chế độ quan sát\n     Chỉ lưu trên máy"))
         self.buttons.button(0).click()
@@ -213,6 +217,27 @@ class Window(Review,Metrics,QWidget):
     def restart_analysis(self):
         if self.path:
             self.open_video(self.path)
+
+    def preview_trial(self,key):
+        # A temporary option exists only after a user chooses a saved run.
+        rows = {r["id"]:r for r in trials.list_trials(self.vault)}
+        if key not in rows:
+            raise ValueError("Bản thử không còn khả dụng.")
+        trials.load_trial(self.vault,key)
+        trial = rows[key]
+        self.model_box.blockSignals(True)
+        try:
+            if self.model_box.itemData(self.model_box.count()-1):
+                self.model_box.removeItem(self.model_box.count()-1)
+            self.model_box.addItem(f"Thử {key[-6:]}  ·  Vòng {trial['epoch']}/{trial['epochs']}",key)
+            self.model_box.setCurrentIndex(self.model_box.count()-1)
+        finally:
+            self.model_box.blockSignals(False)
+        self.buttons.button(0).click()
+        if self.path:
+            self.open_video(self.path)
+        else:
+            self.status.setText("Đã chọn bản thử. Mở video trên máy hoặc dùng video mẫu.")
 
     def page(self, name):
         page = QWidget()
@@ -230,6 +255,8 @@ class Window(Review,Metrics,QWidget):
         self.pages.setCurrentIndex(index)
         if index==2:
             self.refresh()
+        if index==3:
+            self.refresh_training()
 
     def browse(self):
         self.pause()
@@ -274,8 +301,23 @@ class Window(Review,Metrics,QWidget):
             photo.clear()
         self.missed.setEnabled(False)
         self.clear_overflow()
-        weights = (None,V2,V3)[self.model_box.currentIndex()]
-        predict = (lambda x:score(x,network(weights))) if weights is not None else score
+        self.trial_guard = None
+        key = self.model_box.currentData()
+        if key:
+            try:
+                model = trials.load_trial(self.vault,key)
+                trial = next(r for r in trials.list_trials(self.vault) if r["id"]==key)
+                self.trial_guard = trials.trial_path(self.vault,key),trial["expires"]
+                predict = lambda x:score(x,model)
+            except (ValueError,OSError,RuntimeError,StopIteration,KeyError):
+                self.stream = None
+                self.canvas.clear()
+                self.controls(False)
+                self.status.setText("Không mở được bản thử. Kiểm tra lịch sử huấn luyện hoặc chọn bản gốc.")
+                return
+        else:
+            weights = (None,V2,V3)[self.model_box.currentIndex()]
+            predict = (lambda x:score(x,network(weights))) if weights is not None else score
         self.core = Pipeline(self.fps,predict,fall_enabled=self.fall_toggle.isChecked())
         self.tracker,self.pairs,self.monitor = self.core.tracker,self.core.pairs,self.core.monitor
         self.people, self.ranked = [], []
@@ -297,6 +339,11 @@ class Window(Review,Metrics,QWidget):
         self.busy = True
         start = perf_counter()
         try:
+            if self.trial_guard is not None:
+                file,expires = self.trial_guard
+                if not file.is_file() or (expires is not None and time()>=expires):
+                    self.monitor.predict = score
+                    raise ValueError("Bản thử đã bị thu hồi hoặc hết hạn. Chọn lại mô hình.")
             self.time, image = next(self.stream)
             self.original = image
             need_mask = self.time+1e-6 >= self.buffer.due or self.toggles["safe"].isChecked()
@@ -394,6 +441,7 @@ class Window(Review,Metrics,QWidget):
 
     def closeEvent(self,event):
         self.pause()
+        self.stop_training()
         if self.stream:
             self.stream.close()
         self.sweep.stop()

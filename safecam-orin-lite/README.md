@@ -69,6 +69,14 @@ Màn hình **Hiệu quả nhận diện** so sánh hai bản trên cùng video R
 4. Dữ liệu tình huống và khung xương nằm trong SQLite với nội dung mã hóa Windows DPAPI theo tài khoản. Mã mục và thời hạn là metadata. Hết hạn 14 ngày, dọn lúc mở hoặc khi app chạy, kể cả ứng viên cục bộ. Không lưu video gốc vào hàng đợi. Ảnh xem gốc chỉ ở RAM cho tối đa 32 sự kiện gần nhất của video đang mở, xóa khi đóng hoặc nạp lại video. Ảnh đọc lại từ kho đều đã qua lớp che. Nguồn có sẵn trên máy vẫn do người dùng quản lý.
 5. Khi đã có cả hai lớp và được phép thử, `python -m src.temporal.feedback candidate` chỉ tinh chỉnh lớp cuối của bản mặc định với dữ liệu nền từ tập train v2. Ứng viên mã hóa riêng, chưa được kích hoạt. Bản PC chưa vận hành học lại cấp 2 hay tự triển khai. Chính sách so sánh Bộ Vàng trong mã chỉ là điều kiện tối thiểu.
 
+## Điều khiển huấn luyện trên PC
+
+1. Mở **Huấn luyện** và chọn **Bật huấn luyện**. Tùy chọn này tắt mỗi lần mở chương trình. Chọn bản gốc AIRTLab, RWF + AIRTLab hoặc bản đã tinh chỉnh thêm 3 video.
+2. Đặt **Số lần chạy độc lập** từ 1 đến 100 và **Số vòng mỗi lần** từ 1 đến 1.000. Ví dụ, 2 lần × 5 vòng tạo hai bản thử từ cùng trọng số ban đầu, với thứ tự mẫu khác nhau. Muốn học liên tục 10 vòng trên cùng bản thì chọn 1 lần × 10 vòng.
+3. Mặc định mỗi lần dùng các cửa sổ khung xương của phần train v2. Ba video bổ sung đã ảnh hưởng tới trọng số V3 và không được tự động đọc lại. **Thêm phản hồi đã duyệt** cần có cả hai lớp đã được con người xác minh, đúng cặp, có quyền dùng, chưa thu hồi và chưa hết hạn. Mỗi mẫu mới có ít nhất ba cửa sổ nền trong tập huấn luyện. Các tình huống chưa quyết định hoặc chọn Không chắc được loại.
+4. Nhấn **Bắt đầu** để chạy đủ số vòng. **Dừng** giữ các lần đã hoàn thành và bỏ lần đang chạy dở. Đóng ứng dụng sẽ yêu cầu dừng và đợi luồng kết thúc. Chỉ tinh chỉnh lớp phân loại cuối. Mỗi lần lưu riêng vòng có sai số thấp nhất trên 15 video dùng để chọn mô hình. Số đúng ở đây dùng cho chọn vòng, không đo hiệu quả cảnh báo trên tập test.
+5. Chọn một dòng lịch sử rồi nhấn **Thử trên video**. Mô hình dùng thử chỉ được chọn cho trình phát trong phiên hiện tại, không tự thay bản gốc, gói ONNX hoặc dịch vụ. Lịch sử được bảo vệ bằng DPAPI theo tài khoản Windows trong `runtime/private/`. Bản dùng phản hồi phụ thuộc phiên bản đã duyệt và bị vô hiệu hóa khi thu hồi hoặc hết hạn. Các lần thử độc lập chỉ dùng tập nền không chứa phản hồi.
+
 ## Bố trí theo mục 6.1
 
 * `configs/` có mẫu Orin theo mục 6.2, vùng loại trừ trống và cấu hình MediaMTX cục bộ chưa nối camera. PC đọc config.pc_lab.yaml và đối chiếu cấu hình Orin khi xuất. `models/onnx/` có ba mô hình, SHA256SUMS, manifest và bản sao [hồ sơ mô hình](MODEL_CARD.md). `models/trt/` để trống cho Jetson.
