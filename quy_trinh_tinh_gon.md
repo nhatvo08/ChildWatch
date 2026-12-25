@@ -1,10 +1,10 @@
 # QUY TRÌNH CHUẨN TRIỂN KHAI PHIÊN BẢN TINH GỌN `SAFECAM-ORIN LITE` (CHẠY MÔ HÌNH TRÊN JETSON ORIN)
 
 > **Tài liệu gốc kế thừa:** Xây dựng trực tiếp từ bộ 4 hồ sơ nền tảng của dự án `SafeCam Dyad-Causal v2.0`:
-> - [00_TONG_QUAN_KIEN_TRUC_PHAN_CUNG_VA_LUAN_DIEM_THUYET_PHUC.md](./00_TONG_QUAN_KIEN_TRUC_PHAN_CUNG_VA_LUAN_DIEM_THUYET_PHUC.md)
-> - [01_KE_HOACH_TONG_THE_CAU_HINH_A_JETSON_ORIN_NANO.md](./01_KE_HOACH_TONG_THE_CAU_HINH_A_JETSON_ORIN_NANO.md)
-> - [02_KE_HOACH_TONG_THE_CAU_HINH_B_R7000_VA_EDGE_SERVER.md](./02_KE_HOACH_TONG_THE_CAU_HINH_B_R7000_VA_EDGE_SERVER.md)
-> - [03_YEU_CAU_BAT_BUOC_DE_DAT_KPI_THUC_TE.md](./03_YEU_CAU_BAT_BUOC_DE_DAT_KPI_THUC_TE.md)
+> - [00_TONG_QUAN_KIEN_TRUC_PHAN_CUNG_VA_LUAN_DIEM_THUYET_PHUC.md](./core/00_TONG_QUAN_KIEN_TRUC_PHAN_CUNG_VA_LUAN_DIEM_THUYET_PHUC.md)
+> - [01_KE_HOACH_TONG_THE_CAU_HINH_A_JETSON_ORIN_NANO.md](./core/01_KE_HOACH_TONG_THE_CAU_HINH_A_JETSON_ORIN_NANO.md)
+> - [02_KE_HOACH_TONG_THE_CAU_HINH_B_R7000_VA_EDGE_SERVER.md](./core/02_KE_HOACH_TONG_THE_CAU_HINH_B_R7000_VA_EDGE_SERVER.md)
+> - [03_YEU_CAU_BAT_BUOC_DE_DAT_KPI_THUC_TE.md](./core/03_YEU_CAU_BAT_BUOC_DE_DAT_KPI_THUC_TE.md)
 >
 > **Mục tiêu tài liệu:** Chuyển hóa kiến trúc đầy đủ `v2.0` thành **một phiên bản đơn giản hơn (`SafeCam-Orin Lite`)** kèm **Quy trình chuẩn 7 bước (`SOP-01` → `SOP-07`)** để đưa mô hình chạy thực tế, nhẹ, ổn định 24/7 trên họ bo mạch **NVIDIA Jetson Orin** (trọng tâm: **`Jetson Orin Nano 8GB Super 25W`**, có bảng mở rộng lên **`Orin NX 16GB`**), đồng thời giữ nguyên đường nâng cấp sạch sẽ về bản `v2.0` đầy đủ mà không phải đập đi viết lại.
 
@@ -353,8 +353,8 @@ Nhờ giữ nguyên cấu trúc chuẩn của bộ 4 file gốc (`MediaMTX`, `Dy
 | :--- | :--- | :--- |
 | **Nhà trường yêu cầu bắt buộc có Clip MP4 6s thay vì chỉ 3 ảnh Keyframes** | Bật `H264PacketRingBuffer (12–16 s)` + Worker nền nén **`720p@10fps libx264 ultrafast`** (`nice -n 15`, khóa tối đa `2 nhân CPU`) trên Orin Nano *(hoặc `h264_nvenc` trên Orin NX)*. | Đo lại `LT-01` & `LT-03` chứng minh CPU Arm không bị quá tải làm rớt khung Pose. |
 | **Kết quả `Shadow Mode` cho thấy nhánh `DyadGCN-Lite` thuần còn sót ca che khuất tay chân hoặc báo giả cao** | Bật lại **Tầng 2B Video** (`MoViNet Apache-2.0` cho bản thương mại hoặc `VideoMAE-v2-Small` cho R&D) + `ActivePairROIBuffer` (`Top-8/12`) theo đúng **Cấu hình A đầy đủ** (file `01`). | **Ablation Study** chứng minh bản 2 nhánh tăng **`≥ +2.0 điểm %` F1** hoặc giảm báo giả rõ rệt, và đo lại `trtexec` đảm bảo RAM `< 5.5 GB`. |
-| **Cần đóng gói bán thương mại đại trà** | Thay `YOLO26s-pose` (`AGPL-3.0`) bằng **`RTMO-s` (`Apache-2.0`)**, huấn luyện lại `DyadGCN-Lite` 100% trên **Dataset Nhóm A**, bổ sung `mTLS`, `LUKS`, `Signed OTA`, `SBOM`. | Rà soát sạch 100% bảng bản quyền Mục 3.3 & 7.2 của [file `03`](./03_YEU_CAU_BAT_BUOC_DE_DAT_KPI_THUC_TE.md). |
-| **Cần kéo `> 4 cam`, tầm xa `12–20 m`, bật `Kênh W Hung khí`, hoặc giá `Orin Nano VAT` lên `~18.5–21.5 triệu`** | Chuyển thẳng sang **Cấu hình B (`SFF Edge Server RTX 4060 + UPS 1500–2000VA`)** theo [file `02`](./02_KE_HOACH_TONG_THE_CAU_HINH_B_R7000_VA_EDGE_SERVER.md) (kéo `8–10 cam @ 960×544`, có `NVENC`, chi phí/cam rẻ hơn hẳn). | Dùng lại toàn bộ mã nguồn Python/FastAPI/Schema — chỉ biên dịch lại `.engine` trên `RTX 4060`. |
+| **Cần đóng gói bán thương mại đại trà** | Thay `YOLO26s-pose` (`AGPL-3.0`) bằng **`RTMO-s` (`Apache-2.0`)**, huấn luyện lại `DyadGCN-Lite` 100% trên **Dataset Nhóm A**, bổ sung `mTLS`, `LUKS`, `Signed OTA`, `SBOM`. | Rà soát sạch 100% bảng bản quyền Mục 3.3 & 7.2 của [file `03`](./core/03_YEU_CAU_BAT_BUOC_DE_DAT_KPI_THUC_TE.md). |
+| **Cần kéo `> 4 cam`, tầm xa `12–20 m`, bật `Kênh W Hung khí`, hoặc giá `Orin Nano VAT` lên `~18.5–21.5 triệu`** | Chuyển thẳng sang **Cấu hình B (`SFF Edge Server RTX 4060 + UPS 1500–2000VA`)** theo [file `02`](./core/02_KE_HOACH_TONG_THE_CAU_HINH_B_R7000_VA_EDGE_SERVER.md) (kéo `8–10 cam @ 960×544`, có `NVENC`, chi phí/cam rẻ hơn hẳn). | Dùng lại toàn bộ mã nguồn Python/FastAPI/Schema — chỉ biên dịch lại `.engine` trên `RTX 4060`. |
 
 ---
 
