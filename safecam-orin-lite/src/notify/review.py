@@ -81,6 +81,7 @@ class Review:
             consent.addWidget(w)
         self.review_body.addLayout(consent)
         self.version = label("","muted")
+        self.version.setWordWrap(True)
         self.review_body.addWidget(self.version)
         self.filter.currentIndexChanged.connect(self.refresh)
         self.queue.currentRowChanged.connect(self.show_case)
@@ -128,6 +129,13 @@ class Review:
             b.setVisible(key=="unsure" or key.startswith("fall_")==fall)
         if fall:
             self.version.setText("Té ngã được xác minh riêng. Mục này không dùng để huấn luyện nhận diện bạo lực.")
+        elif row and row["decision"] in ("yes","no"):
+            if row.get("approved"):
+                self.version.setText("Đã duyệt vào tập phản hồi. Chỉ học khi chạy huấn luyện riêng.")
+            elif not row["features"]:
+                self.version.setText("Đã lưu nhãn. Thiếu dữ liệu khung xương của cặp nên không thể dùng mẫu này để học.")
+            else:
+                self.version.setText("Đã lưu nhãn. Kiểm tra quyền sử dụng và đúng cặp rồi chọn Duyệt mẫu. Mô hình chưa tự học.")
         can_train = bool(row and not fall and row["decision"] in ("yes","no") and row["features"] and not row.get("approved"))
         for box in (self.permission,self.quality_check):
             box.setChecked(False)
@@ -179,8 +187,12 @@ class Review:
 
     def decide(self,value):
         self.vault.decide(self.selected["id"],value,self.note.text())
+        has_features = bool(self.selected["features"])
         self.refresh()
         self.queue.setCurrentRow(-1)
+        if value in ("yes","no"):
+            self.version.setText("Đã lưu nhãn. Mở Lịch sử để duyệt mẫu trước khi huấn luyện." if has_features else
+                                 "Đã lưu nhãn. Thiếu dữ liệu khung xương của cặp nên không thể dùng mẫu này để học.")
 
     def capture_event(self,event,start):
         images = self.buffer.evidence(event,start)
@@ -195,6 +207,9 @@ class Review:
                 self.source = hashlib.file_digest(file,"sha256").hexdigest()
         key = self.vault.add(self.source,event,images,resolve=True)
         if not key:
+            if event.stage=="YELLOW_LOG":
+                self.review_limit.setText("Đã đủ 15 mục vàng hôm nay. Dùng Báo bỏ sót để ghi nhận thủ công.")
+                self.review_limit.show()
             return None
         existing = self.vault.read(key)
         if preview and existing["start"]==event.start and existing["kind"]==event.stage:

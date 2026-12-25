@@ -32,13 +32,13 @@ def counts(rows,name):
     return metrics(np.array([r["y"] for r in rows]),np.array([int(r[name]>0) for r in rows]))
 
 
-def playback(row,pose,models):
+def playback(row,pose,models,*,portrait_fit=False):
     # Identical detections, clocks and track histories for both models.
     core = Pipeline(12,predict=lambda x:score(x,models["baseline"]))
     other = Monitor(lambda x:score(x,models["candidate"]))
     events = {name:[] for name in models}
     pair_frames = 0
-    for t,image in read_video(DATA/row["file"],12):
+    for t,image in read_video(DATA/row["file"],12,portrait_fit=portrait_fit):
         _,dyads,results = core.step(t,pose(image))
         pair_frames += bool(dyads)
         events["baseline"].extend(results)

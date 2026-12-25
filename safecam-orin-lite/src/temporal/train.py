@@ -14,6 +14,8 @@ BEST = MODELS/"checkpoints/airtlab.pt"
 REPORT = RUN/"metrics.json"
 V2 = MODELS/"checkpoints/rwf-air-v2.pt"
 V2_REPORT = ROOT/"fit.json"
+V3 = MODELS/"checkpoints/rwf-air-local-v3.pt"
+V3_REPORT = ROOT/"local-v3.json"
 
 
 def selection(stats):

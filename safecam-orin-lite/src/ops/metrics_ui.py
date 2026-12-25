@@ -3,12 +3,13 @@ import json
 import cv2
 import numpy as np
 from PySide6.QtWidgets import QHBoxLayout,QVBoxLayout,QGridLayout,QComboBox,QProgressBar
-from src.temporal.train import V2_REPORT,V2,BEST
+from src.temporal.train import V2_REPORT,V2,V3_REPORT,V3,BEST
 from src.ingest.rwf import ROOT
 from src.ingest.manifest import sha
 from src.ops.lab import DATA
 
 COMPARISON = ROOT/"comparison.json"
+V3_LABEL = "Bản mới  ·  thêm 3 video"
 COLORS = ("#087963","#357497","#b45b14","#b44155")
 
 
@@ -56,6 +57,9 @@ class Metrics:
         self.measure,self.edition = QComboBox(),QComboBox()
         self.measure.addItems(["Yêu cầu xác minh","Cảnh đủ dữ liệu cặp"])
         self.edition.addItems(["Bản thử  ·  RWF + AIRTLab","Bản cũ  ·  AIRTLab"])
+        if V3.is_file():
+            self.edition.addItem(V3_LABEL)
+        self.edition.setToolTip("Chỉ đổi báo cáo. Chọn mô hình chạy video ở mục Phân tích video.")
         for box,title in ((self.measure,"Cách đánh giá"),(self.edition,"Bản mô hình cần xem")):
             box.setAccessibleName(title)
             box.currentIndexChanged.connect(self.reload_metrics)
@@ -143,21 +147,32 @@ class Metrics:
         self.summary.hide()
         try:
             report = json.loads(COMPARISON.read_text("utf8"))
-            fit = json.loads(V2_REPORT.read_text("utf8"))
+            edition = self.edition.currentIndex()
+            new = edition==2
+            fit = json.loads((V3_REPORT if new else V2_REPORT).read_text("utf8"))
             if (report["model_sha"]!={"candidate":sha(V2),"baseline":sha(BEST)}
                     or report["manifest"]!=sha(DATA/"manifest.csv")
-                    or report["model_sha"]["candidate"]!=fit["model"]):
+                    or report["model_sha"]["candidate"]!=fit["parent" if new else "model"]):
                 raise ValueError("Phiên bản đã thay đổi")
+            if new and (fit["model"]!=sha(V3) or fit["manifest"]!=report["manifest"]):
+                raise ValueError("Báo cáo bản mới không khớp")
             n,covered = len(report["observations"]),report["coverage"]
             scene = self.measure.currentIndex()==1
             total = covered if scene else n
-            models = ("candidate","baseline")
-            pairs = [counts(report["scores"][name]["scene"] if scene else report["queue"][name],total)
-                     for name in models]
-            tp,tn,fp,fn = pairs[self.edition.currentIndex()]
+            def measured(name):
+                return counts(report["scores"][name]["scene"] if scene else report["queue"][name],total)
+
+            reference = measured("candidate" if edition else "baseline")
+            if new:
+                tp,tn,fp,fn = counts(fit["scores"]["scene"] if scene else fit["queue"],total)
+                if tp+fn!=reference[0]+reference[3]:
+                    raise ValueError("Phân bố nhãn khác bản thử")
+            else:
+                tp,tn,fp,fn = measured("baseline" if edition else "candidate")
             history,chosen = fit["history"],fit["best_epoch"]
             self.chart.setPixmap(history_image(history,chosen))
-            self.epochs.setText(f"Quá trình học của bản thử    ·    Chọn vòng {chosen}/{len(history)}")
+            curve_name = "bản mới" if new else "bản thử"
+            self.epochs.setText(f"Quá trình học của {curve_name}    ·    Chọn vòng {chosen}/{len(history)}")
             method = (f"Ngưỡng trung bình 0,5 trên {covered}/{n} video đủ dữ liệu cặp."
                       if scene else "Tính là có báo khi video có ít nhất một yêu cầu xác minh, trước khi lọc trùng và giới hạn theo ngày.")
             self.scope.setText(f"RWF-2000    /    {tp+fn} video bạo lực  ·  {tn+fp} video bình thường     /     {method}")
@@ -169,8 +184,8 @@ class Metrics:
                 w.setText(f"{count}   {label}")
                 parts.extend([tuple(bytes.fromhex(color[1:])[::-1])]*count)
             self.segments.setPixmap(pixmap(np.array([parts],np.uint8).repeat(28,axis=1)))
-            other = sum(pairs[1-self.edition.currentIndex()][:2])
-            name = "Bản thử" if self.edition.currentIndex() else "Bản cũ"
+            other = sum(reference[:2])
+            name = "Bản thử" if edition else "Bản cũ"
             diff = tp+tn-other
             comparison = ("Hai bản có cùng số video đúng." if not diff else
                           f"Bản đang xem đúng {'nhiều' if diff>0 else 'ít'} hơn {abs(diff)} video.")
@@ -182,9 +197,9 @@ class Metrics:
                 value.setText(percent(num,den))
                 bar.setValue(round(1000*num/den) if den else 0)
                 hint.setText(note if den else "Chưa đủ dữ liệu để tính.")
-            context = "Chưa có video lớp học." if not report["classroom_clips"] else ""
+            context = "Tập kiểm tra chưa có video lớp học." if not report["classroom_clips"] else ""
             self.limit.setText(f"Mẫu nhỏ. {context} Kết quả chỉ dùng để so sánh trên PC. Người xem quyết định nhãn cuối cùng.")
         except (OSError,ValueError,TypeError,KeyError,IndexError,OverflowError):
-            self.scope.setText("Chưa có báo cáo hợp lệ cho bộ video và hai mô hình hiện tại. Hãy đo lại rồi chọn Đọc lại.")
+            self.scope.setText("Chưa có báo cáo hợp lệ cho bộ video và mô hình đã chọn. Hãy đo lại rồi chọn Đọc lại.")
             return
         self.summary.show()

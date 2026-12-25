@@ -16,9 +16,10 @@ from src.temporal.train import load_model,augment
 INDEX = ROOT/"excluded.txt"
 
 
-def index_sources():
+def index_sources(extra=()):
     signatures = set(INDEX.read_text().splitlines()) if INDEX.exists() else set()
     signatures.update(row["sha"] for row in load())
+    signatures.update(extra)
     tmp = INDEX.with_suffix(".tmp")
     tmp.write_text("\n".join(sorted(signatures)))
     tmp.replace(INDEX)

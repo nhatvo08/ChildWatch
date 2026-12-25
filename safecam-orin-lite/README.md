@@ -39,15 +39,25 @@ Bộ cài tải [YOLO26s-Pose](https://github.com/ultralytics/assets/releases/ta
 * `scripts.restore_pc` đối chiếu bộ sẵn có. Khi chưa có thư mục datasets, lệnh lấy đúng 120 video theo danh mục, kiểm tra mã băm, giải mã và so khung gần trùng trước khi dùng. Lệnh cũ `src.ingest.sources` dành cho giai đoạn AIRTLab đã kết thúc. Không chạy lại các lệnh thu thập cũ.
 * Nhãn đến từ nguồn, ở mức video. Cặp có tương tác nổi bật được trích ở 10 fps với tối đa ba cửa sổ mỗi video. 97/120 video có cặp dùng được. Xem [hồ sơ mô hình](MODEL_CARD.md) để biết chi tiết. Mã kiểm tra `src.temporal.locked.verify_locked` dành cho đợt tự quay có đồng thuận và tách người, buổi quay, hành lang, nguồn và nền. Tập hiện tại chưa đạt Locked Test.
 
+## Bản PC bổ sung ba video có nhãn người dùng
+
+Chọn **Bản mới · thêm 3 video** ở **Phân tích video** để phát bằng V3. Bộ chọn ở **Hiệu quả nhận diện** chỉ thay báo cáo. Bản cũ dùng AIRTLab. Bản thử V2 dùng RWF + AIRTLab. V3 giữ nguyên phần trích đặc trưng V2 và tinh chỉnh lớp phân loại cuối. Mặc định vẫn là AIRTLab. Gói ONNX hiện tại cho bản thử thuộc V2.
+
+Lần này dùng ba video cục bộ được người dùng xác nhận nhãn bạo lực ở mức video, chỉ trong tập train. Hai video dọc có thêm viền giữ tỷ lệ. Khung hình 672 × 384 ở 10 fps được chuẩn hóa thành chuỗi khung xương 7 × 48 × 17 × 2 trong bộ nhớ. Không chép tệp vào bộ 120 video, không lưu ảnh hay đoạn phim mới. Chọn tối đa sáu đoạn tương tác mỗi nguồn, lấy trung bình hai chênh lệch điểm lớn nhất để tính một mục tiêu mỗi video. Đây là nhãn yếu ở mức video, chưa có nhãn chính xác từng cặp hay từng giây. Chỉ dùng cho nghiên cứu trên PC.
+
+Lệnh tạo một bản mới trên môi trường đã có V2 là `python -m src.temporal.extra --violence VIDEO_1 VIDEO_2 VIDEO_3`. Chỉ truyền tệp được phép sử dụng và đã được con người xác nhận. Lệnh dừng nếu trùng dữ liệu hoặc đã có V3. Báo cáo cục bộ `runtime/data-v2/local-v3.json` chứa mã băm nguồn và trọng số, số đoạn, lịch sử và kết quả kiểm tra. Không đưa video, báo cáo riêng hoặc trọng số vào Git. Các nguồn đã học được thêm vào danh sách chặn học lại từ phản hồi.
+
+Đã dùng 16 đoạn mới từ ba nguồn, mỗi nguồn có trọng số ngang nhau. Hàm mất mát kết hợp 90% từ 162 cửa sổ tập train cũ và 10% từ ba video mới. Chọn vòng theo sai số trung bình trên các video của tập chọn mô hình. Tập thử giữ nguyên. Lần chạy đầu tiên đạt 11/18 video đúng ở mức yêu cầu xác minh và 8/17 ở mức phân loại cặp theo cảnh, ngang V2.
+
 ## Sử dụng trên máy đã thiết lập
 
 Mở `start.cmd` trong thư mục này. Nhấn **Dùng video mẫu** hoặc **Mở video**, sau đó nhấn **Phát**. Theo yêu cầu thử trên PC, mặc định xem hình ảnh gốc không che mặt. Bật **Che mặt khi xem** để chỉ xem nền giảm chi tiết và ảnh xác minh đã che. Tắt **Hình ảnh video** để xem riêng khung xương. Nếu lớp che lỗi, bản lưu hiện ảnh đen. Không sử dụng video thật có người chưa đồng thuận.
 
 Ở **Phân tích video**, chọn AIRTLab (mặc định) hoặc RWF + AIRTLab. Khi đổi mô hình hoặc bật **Theo dõi té ngã**, video sẽ phân tích lại từ đầu. Kênh F thử nghiệm dùng tư thế một người và thời gian nằm ngang ít nhất 1,5 giây. Khi nhận được gợi ý, người xem chọn **Có té ngã**, **Không té ngã** hoặc **Không chắc**. Các mục này không dùng để huấn luyện bạo lực.
 
-Màn hình **Hiệu quả nhận diện** so sánh hai bản trên cùng video RWF. Chọn **Yêu cầu xác minh** để tính cả 18 video hoặc **Cảnh đủ dữ liệu cặp** để xem riêng 17 video có đủ đầu vào. Lựa chọn tại đây chỉ đổi báo cáo. Biểu đồ học bên dưới luôn thuộc bản thử. Dấu gạch ngang nghĩa là thiếu mẫu để tính. Điểm trực tiếp khi phát video không phải tỷ lệ đúng của mô hình.
+Màn hình **Hiệu quả nhận diện** so sánh hai bản trên cùng video RWF. Chọn **Yêu cầu xác minh** để tính cả 18 video hoặc **Cảnh đủ dữ liệu cặp** để xem riêng 17 video có đủ đầu vào. Lựa chọn tại đây chỉ đổi báo cáo. Biểu đồ học ghi rõ bản tương ứng, V3 khi chọn bản mới và V2 với hai lựa chọn còn lại. Dấu gạch ngang nghĩa là thiếu mẫu để tính. Điểm trực tiếp khi phát video không phải tỷ lệ đúng của mô hình.
 
-1. Khi vượt ngưỡng, ứng dụng báo đang kiểm tra thêm. Sau kiểm chứng, xem **Cần xác minh**. Tình huống ưu tiên cao tạm dừng phát, nhật ký vàng không phát còi. Dùng **Báo bỏ sót** và chọn cặp nếu quan sát được tình huống bỏ qua.
+1. Khi vượt ngưỡng, ứng dụng báo đang kiểm tra thêm. Sau kiểm chứng, xem **Cần xác minh**. Tình huống ưu tiên cao tạm dừng phát, nhật ký vàng không phát còi và có giới hạn 15 mục mỗi ngày trên máy. Điểm cam là điểm gần nhất cao nhất trong các cặp đang xét, không cố định theo một người. Dùng **Báo bỏ sót** sau khi chọn đúng cặp nếu quan sát được tình huống bỏ qua. Dưới 10 khung liên tục của cặp thì chỉ ghi nhận thủ công, thiếu dữ liệu để học.
 2. Kiểm tra ba ảnh với khung đánh dấu cặp, chọn **Có bạo lực**, **Không có bạo lực** hoặc **Không chắc**. **Đã xem** chỉ ghi nhận đã mở. Không phản hồi sẽ không tạo nhãn.
 3. Vào **Xác minh → Lịch sử**, chọn sự kiện rõ ràng, duyệt quyền và đúng cặp trước khi **Duyệt mẫu**. Dùng **Thu hồi** để loại mẫu. Các tệp nguồn nghiên cứu đã lập chỉ mục bị chặn. Video đổi mã hoặc cắt lại vẫn cần người kiểm tra nguồn.
 4. Dữ liệu tình huống và khung xương nằm trong SQLite với nội dung mã hóa Windows DPAPI theo tài khoản. Mã mục và thời hạn là metadata. Hết hạn 14 ngày, dọn lúc mở hoặc khi app chạy, kể cả ứng viên cục bộ. Không lưu video gốc vào hàng đợi. Ảnh xem gốc chỉ ở RAM cho tối đa 32 sự kiện gần nhất của video đang mở, xóa khi đóng hoặc nạp lại video. Ảnh đọc lại từ kho đều đã qua lớp che. Nguồn có sẵn trên máy vẫn do người dùng quản lý.

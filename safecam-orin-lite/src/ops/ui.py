@@ -14,9 +14,9 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
 
 from src.ops.lab import config
 from src.notify.review import Review
-from src.ops.metrics_ui import Metrics
+from src.ops.metrics_ui import Metrics,V3_LABEL
 from src.temporal.inference import network,score
-from src.temporal.train import V2
+from src.temporal.train import V2,V3
 from src.perception.pipeline import Pipeline
 from src.privacy.privacy import Privacy,Buffer
 from src.perception.pose import Pose, read_video
@@ -133,6 +133,8 @@ class Window(Review,Metrics,QWidget):
         self.model_box = QComboBox()
         self.model_box.addItems(["AIRTLab  ·  mặc định","RWF + AIRTLab  ·  thử nghiệm"])
         self.model_box.model().item(1).setEnabled(V2.is_file())
+        if V3.is_file():
+            self.model_box.addItem(V3_LABEL)
         self.model_box.currentIndexChanged.connect(self.restart_analysis)
         options.addWidget(self.model_box)
         options.addStretch()
@@ -142,6 +144,9 @@ class Window(Review,Metrics,QWidget):
         for option in (self.model_box,self.fall_toggle):
             option.setToolTip("Thay đổi sẽ phân tích lại video từ đầu.")
         self.viewer.addLayout(options)
+        self.review_limit = label("","muted")
+        self.review_limit.hide()
+        self.viewer.addWidget(self.review_limit)
         body = QHBoxLayout()
         body.setSpacing(16)
         self.viewer.addLayout(body,1)
@@ -257,14 +262,16 @@ class Window(Review,Metrics,QWidget):
         for photo in self.photos:
             photo.clear()
         self.missed.setEnabled(False)
-        predict = (lambda x:score(x,network(V2))) if self.model_box.currentIndex() else score
+        self.review_limit.hide()
+        weights = (None,V2,V3)[self.model_box.currentIndex()]
+        predict = (lambda x:score(x,network(weights))) if weights is not None else score
         self.core = Pipeline(self.fps,predict,fall_enabled=self.fall_toggle.isChecked())
         self.tracker,self.pairs,self.monitor = self.core.tracker,self.core.pairs,self.core.monitor
         self.people, self.ranked = [], []
         self.privacy,self.buffer = Privacy(),Buffer()
         self.safe = np.zeros((384,672,3),np.uint8)
         self.signal = deque(maxlen=120)
-        self.path, self.stream = path, read_video(path,self.fps)
+        self.path, self.stream = path, read_video(path,self.fps,portrait_fit=weights==V3)
         self.canvas.clear()
         self.trace.clear()
         self.count,self.time = 0,0
