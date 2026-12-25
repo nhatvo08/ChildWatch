@@ -9,7 +9,8 @@ import torch
 
 from src.ops.lab import MODELS
 from src.ops.assets import validate,PRETRAINED
-from src.temporal.dataset import CORPUS,BASE
+from src.temporal.dataset import CORPUS
+from src.ingest.manifest import SAMPLE
 from src.temporal.train import load_model,REPORT
 from src.perception.pose import Pose,read_video
 
@@ -28,7 +29,7 @@ def pose_model():
 
 
 def inputs():
-    video = read_video(BASE/"non-violent/cam1/1.mp4")
+    video = read_video(SAMPLE)
     images = np.stack([next(video)[1][:,:,::-1] for _ in range(3)])
     with np.load(CORPUS) as data:
         x = data["x"][data["split"]=="test"][:3]

@@ -66,6 +66,8 @@ def collect():
     for item in json.loads(AUDIT.read_text("utf8"))["selected"]:
         add(DATA/item["path"],item | dict(y=1,origin="train"),item["quality"])
     pool = read_catalog()
+    counts = Counter(r["sha"] for r in pool)
+    aliases = {r["group"] for r in pool if counts[r["sha"]]>1}
     cache_file = ROOT/"screening.json"
     cache = json.loads(cache_file.read_text("utf8")) if cache_file.exists() else {}
     with ThreadPoolExecutor(5) as workers:
@@ -75,7 +77,7 @@ def collect():
             rng.shuffle(candidates)
             batch = []
             n = 0
-            seen = used.copy()
+            seen = used | aliases
             for row in candidates:
                 if row["group"] in seen or row["sha"] in files:
                     continue

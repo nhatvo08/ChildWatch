@@ -7,22 +7,21 @@ import time
 import numpy as np
 import torch
 
-from src.temporal.dataset import BASE,RAW,CORPUS
+from src.temporal.dataset import CORPUS
+from src.ingest.rwf import ROOT
+from src.ingest.manifest import load
 from src.notify.store import Vault,decode,encode,protect
 from src.temporal.train import load_model,augment
 
-INDEX = CORPUS.parent/"excluded.txt"
+INDEX = ROOT/"excluded.txt"
 
 
 def index_sources():
-    files = sorted(BASE.rglob("*.mp4"))
-    if len(files)!=350:
-        raise ValueError("Thiếu video đối chiếu AIRTLab")
-    signatures = []
-    for file in files + sorted(RAW.glob("*.avi")):
-        with file.open("rb") as f:
-            signatures.append(hashlib.file_digest(f,"sha256").hexdigest())
-    INDEX.write_text("\n".join(signatures))
+    signatures = set(INDEX.read_text().splitlines()) if INDEX.exists() else set()
+    signatures.update(row["sha"] for row in load())
+    tmp = INDEX.with_suffix(".tmp")
+    tmp.write_text("\n".join(sorted(signatures)))
+    tmp.replace(INDEX)
     print("Excluded",len(signatures),"research sources")
 
 

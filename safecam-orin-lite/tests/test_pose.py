@@ -6,7 +6,8 @@ import numpy as np
 class PoseTest(unittest.TestCase):
     def test_real_clip(self):
         from src.perception.pose import Pose, read_video
-        path = Path("datasets/raw/violence-detection-dataset/non-violent/cam1/1.mp4")
+        from src.ingest.manifest import SAMPLE
+        path = SAMPLE
         clip = read_video(path)
         start, frame = next(clip)
         second, _ = next(clip)

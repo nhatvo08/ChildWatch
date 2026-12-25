@@ -8,6 +8,8 @@ import re
 
 from src.ops.lab import DATA
 
+SAMPLE = DATA/"khong_bao_luc/KBL_010.avi"
+ACTION_SAMPLE = DATA/"bao_luc/BL_020.avi"
 FOLDERS = ("khong_bao_luc","bao_luc")
 FIELDS = ("file","source","group","y","action","origin","sha","seconds",
           "start","end","review","scope","split")

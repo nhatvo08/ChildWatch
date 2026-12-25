@@ -20,7 +20,7 @@ from src.perception.pipeline import Pipeline
 from src.privacy.privacy import Privacy,Buffer
 from src.perception.pose import Pose, read_video
 
-SAMPLE = DATA / "raw/violence-detection-dataset/non-violent/cam1/1.mp4"
+from src.ingest.manifest import SAMPLE
 STYLE = """
 QWidget {font: 14px "Segoe UI"; color:#203f40; background:#f3f6f4}
 QFrame#rail {background:#132f37}

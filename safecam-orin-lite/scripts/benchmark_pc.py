@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 from src.ops.lab import RUN,device_info
 from src.ops.ui import Window,SAMPLE
 from src.temporal.inference import network
-from src.ingest.external import excerpt,EXCERPTS
+from src.ingest.manifest import ACTION_SAMPLE
 
 
 def run(app,w,video):
@@ -41,31 +41,10 @@ def main():
         w.show()
         app.processEvents()
         torch.cuda.reset_peak_memory_stats()
-        for path in [SAMPLE,SAMPLE.parents[2]/"violent/cam1/8.mp4"]:
+        for path in [SAMPLE,ACTION_SAMPLE]:
             stats = run(app,w,path)
             print(stats,flush=True)
             report["clips"].append(stats)
-        for name,(file,*_) in EXCERPTS.items():
-            if not (SAMPLE.parents[3]/file).exists():
-                continue
-            w.open_video(SAMPLE)
-            w.stream.close()
-            w.stream = excerpt(name)
-            w.source = "BEHAVE-"+name
-            w.tracker.__init__()
-            w.pairs.__init__()
-            w.monitor.__init__()
-            w.buffer.__init__()
-            w.privacy.__init__()
-            peak,seen = 0,0
-            while w.advance.isEnabled():
-                w.step()
-                peak = max(peak,w.count)
-                seen += bool(w.ranked)
-            if "hết video" not in w.status.text():
-                raise RuntimeError(w.status.text())
-            report["external"][name] = dict(peak_people=peak,frames_with_pairs=seen,
-                pending=sum(row["source"]==w.source for row in w.vault.rows()))
         report["torch_peak_mib"] = round(torch.cuda.max_memory_allocated()/2**20,1)
         w.close()
     print(report)

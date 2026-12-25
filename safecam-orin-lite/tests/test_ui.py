@@ -15,7 +15,8 @@ class InterfaceTests(unittest.TestCase):
         w = Window(vault_dir=Path(tmp.name))
         try:
             w.show()
-            w.open_video(Path("datasets/raw/violence-detection-dataset/non-violent/cam1/1.mp4"))
+            from src.ingest.manifest import SAMPLE
+            w.open_video(SAMPLE)
             def wait_frame():
                 for _ in range(800):
                     QTest.qWait(25)

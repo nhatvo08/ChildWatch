@@ -15,8 +15,9 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(result,partition(ids))
 
     def test_batch_retains_people(self):
-        from src.temporal.dataset import BASE,Pose,read_video
-        samples = read_video(BASE / "non-violent/cam1/1.mp4",10)
+        from src.perception.pose import Pose,read_video
+        from src.ingest.manifest import SAMPLE
+        samples = read_video(SAMPLE,10)
         images = [next(samples)[1] for _ in range(4)]
         self.assertTrue(all(len(p)>=2 for p in Pose().batch(images)))
 

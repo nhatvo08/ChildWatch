@@ -7,14 +7,14 @@ import random
 import cv2
 import numpy as np
 
-from src.ops.lab import DATA
+from src.ops.lab import DATA,RUN
 from src.perception.pose import Pose, read_video
 from src.perception.tracking import Tracker
 from src.perception.dyad import Pairs, tensor
 
 RAW = DATA / "raw"
 BASE = RAW / "violence-detection-dataset"
-CORPUS = DATA / "derived/airtlab.npz"
+CORPUS = RUN / "data-v2/previous/airtlab.npz"
 
 
 def digest(frame):
