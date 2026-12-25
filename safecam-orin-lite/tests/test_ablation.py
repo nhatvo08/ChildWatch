@@ -22,3 +22,19 @@ class AblationReportTests(unittest.TestCase):
             lat = report["latency_gtx1650"][key]
             self.assertGreater(lat["mean_ms"], 0)
             self.assertGreater(lat["params"], 1_000_000)
+
+    def test_tier2b_onnx_bundle_isolated_and_verified(self):
+        from scripts.export_pc import TIER2B_OUT, OUT, CANDIDATE_OUT, T2B_VIDEOMAE, T2B_VIT4
+        from src.ingest.manifest import sha
+        self.assertNotIn(TIER2B_OUT, (OUT, CANDIDATE_OUT))
+        manifest = json.loads((TIER2B_OUT / "manifest.json").read_text("utf-8"))
+        self.assertFalse(manifest["release"])
+        self.assertFalse(manifest["default_tier2b_enabled"])
+        self.assertFalse(manifest["external_weights"])
+        self.assertEqual(set(manifest["sha256"]), {T2B_VIDEOMAE, T2B_VIT4})
+        sums = (TIER2B_OUT / "SHA256SUMS").read_bytes()
+        self.assertNotIn(b"\r", sums)
+        for name, digest in manifest["sha256"].items():
+            self.assertEqual(sha(TIER2B_OUT / name), digest)
+            self.assertIn(f"{digest}  {name}\n".encode(), sums)
+            self.assertLess(manifest["max_abs_diff"][name], 1e-4)

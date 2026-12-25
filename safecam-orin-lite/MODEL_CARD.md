@@ -44,3 +44,19 @@ Thiếu dữ liệu tự quay độc lập theo người, hành lang và buổi 
 ## Kiểm soát thay đổi
 
 Chỉ người dùng xác minh nhãn. Tập phản hồi cục bộ có phiên bản riêng, không tham gia chia tập AIRTLab, không tự huấn luyện và không tự thay trọng số. Cần dữ liệu nhóm A, bộ kiểm thử khóa độc lập và các cổng nghiệm thu trong quy trình gốc trước khi sử dụng thực tế. Cấm chuyển mô hình train nhóm B sang thương mại. Chưa có bản phát hành Jetson.
+
+## Đối chiếu Tầng 2B RGB khởi tạo mới theo seed 731 (Bước 19–23)
+
+Thí nghiệm Ablation khởi tạo mới hoàn toàn theo `seed = 731` (không tải trọng số pretrained ngoài, xác nhận `0%` rò rỉ `dHash` giữa train/val/test trên 120 video → 282 cửa sổ ROI `+25%` biên). Đo thực tế trên GTX 1650 4GB (PyTorch FP32):
+
+| Mốc Ablation | Tham số | Độ trễ / cặp (P95) | F1 theo cảnh (17 cảnh test) | Ghi chú |
+|---|---:|---:|---:|---|
+| `A1` · `DyadGCN-Lite V3` thuần | 1,63M | 12,53 ms (14,72 ms) | 57,14% (P 46,2% · R 75,0%) | Nhánh đơn Lite mặc định |
+| `A2a` · `VideoMAE-v2-Small` (ROI tự nhiên) | 21,89M | 82,11 ms (82,55 ms) | 70,00% (P 58,3% · R 87,5%) | 16×224×224, `seed=731` |
+| `A2b` · `ViT-Small` 4 đoạn × 3 khung | 23,44M | 80,46 ms (80,89 ms) | 58,82% (P 55,6% · R 62,5%) | Căn nhân quả `[-1,5..+2,5 s]` |
+| `A2b` · `ViT-Small` 4 đoạn × 1 khung (1 FPS) | 23,44M | 28,48 ms (28,90 ms) | 58,82% (P 55,6% · R 62,5%) | Lấy mẫu thưa 1 FPS |
+| `A3a` · Hợp nhất `2A + VideoMAE-v2-Small` (`α=0,5`) | 23,52M | ~95 ms | 60,00% (+2,86 pp) | Lớp học 136s UI: 11,59 FPS · Test 18 video: F1 81,82% |
+| `A3b` · Hợp nhất `2A + ViT-Small 4 đoạn` (`α=0,9`) | 25,08M | ~93 ms | 60,00% (+2,86 pp) | Lớp học 136s UI: 13,04 FPS · Test 18 video: F1 85,71% |
+| `A4` · `VideoMAE-v2-Small` (ROI bôi đen nền) | 21,89M | 82,11 ms | 70,59% (FPR 33,3%) | Giảm FPR nhưng giảm Recall 87,5% → 75,0% |
+
+Quyết định kỹ thuật: giữ **`tier2b_video_enabled: false` làm mặc định** trên cả PC Lab và `config.orin_lite.yaml` (vì bản Lite thuần đạt `21,16 FPS` trên video lớp học 136s và F1 `85,71%` trên 18 video test, đồng thời chưa có dữ liệu lớp học để huấn luyện đủ rộng cho nhánh 22M tham số). Hai gói ONNX Tầng 2B xuất tách riêng tại `models/onnx/tier2b-ablation/` với cờ `release=false` phục vụ đo `trtexec` khi có bo mạch Jetson đích.

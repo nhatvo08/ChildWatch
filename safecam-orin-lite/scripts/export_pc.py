@@ -14,13 +14,17 @@ from src.ops.assets import validate,PRETRAINED
 from src.temporal.dataset import CORPUS
 from src.ingest.manifest import SAMPLE,sha
 from src.temporal.train import load_model,REPORT,BEST,V2,V2_REPORT
+from src.temporal.tier2b import VIDEOMAE_CKPT,VIT_SEG4_CKPT,load_tier2b
 from src.perception.pose import Pose,read_video
 
 OUT = MODELS/"onnx"
 CANDIDATE_OUT = OUT/"rwf-air-v2"
+TIER2B_OUT = OUT/"tier2b-ablation"
 POSE = "pose_672x384.onnx"
 DYAD = "dyadgcn_lite.onnx"
 YUNET = "yunet_mit.onnx"
+T2B_VIDEOMAE = "tier2b_videomae_small.onnx"
+T2B_VIT4 = "tier2b_vit_small_seg4.onnx"
 
 
 def pose_model():
@@ -139,7 +143,54 @@ def build(candidate=False):
     print("Verified",out,list(hashes))
 
 
+@torch.no_grad()
+def export_tier2b(out=TIER2B_OUT):
+    """Export trained Tier 2B ablation checkpoints to isolated ONNX bundle (opset 17)."""
+    check_contract()
+    out.mkdir(exist_ok=True,parents=True)
+    specs = [
+        (VIDEOMAE_CKPT,T2B_VIDEOMAE,"video",(1,3,16,224,224)),
+        (VIT_SEG4_CKPT,T2B_VIT4,"segments",(1,4,3,3,224,224)),
+    ]
+    hashes,diffs,meta_all = {},{},{}
+    rng = np.random.default_rng(731)
+    for ckpt,filename,in_name,shape in specs:
+        if not ckpt.is_file():
+            raise ValueError(f"Chưa có trọng số Tầng 2B: {ckpt.name}")
+        model,meta = load_tier2b(ckpt,device="cpu")
+        sample = torch.from_numpy(rng.random(shape,dtype=np.float32))
+        export(model,sample,filename,in_name,out)
+        onnx.checker.check_model(str(out/filename))
+        rt = session(filename,out)
+        ref = model(sample).numpy()
+        actual = rt.run(None,{in_name:sample.numpy()})[0]
+        if ref.shape!=actual.shape or not np.isfinite(actual).all():
+            raise ValueError(f"Đầu ra ONNX không hợp lệ: {filename}")
+        diff = float(np.abs(actual-ref).max())
+        if diff>=1e-4:
+            raise ValueError(f"Sai số ONNX Tầng 2B vượt ngưỡng ({filename}): {diff}")
+        hashes[filename] = sha(out/filename)
+        diffs[filename] = diff
+        meta_all[filename] = dict(kind=meta["kind"],seed=meta["seed"],alpha=meta.get("alpha"),
+                                  from_scratch=meta.get("from_scratch",True))
+    manifest = dict(
+        sha256=hashes,max_abs_diff=diffs,models=meta_all,opset=17,
+        release=False,default_tier2b_enabled=False,external_weights=False,
+        note="Khởi tạo mới theo seed cố định; giữ tier2b_video_enabled=false trên Orin Lite cho tới khi đo trtexec.",
+    )
+    (out/"manifest.json").write_text(json.dumps(manifest,indent=2,ensure_ascii=False),encoding="utf8")
+    sums = "".join(f"{digest}  {f}\n" for f,digest in hashes.items())
+    (out/"SHA256SUMS").write_text(sums,encoding="ascii",newline="\n")
+    print("Verified Tier 2B ONNX:",out,diffs)
+    return diffs
+
+
 if __name__=="__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--candidate",action="store_true")
-    build(parser.parse_args().candidate)
+    parser.add_argument("--tier2b",action="store_true")
+    args = parser.parse_args()
+    if args.tier2b:
+        export_tier2b()
+    else:
+        build(args.candidate)
