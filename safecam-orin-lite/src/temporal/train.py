@@ -6,10 +6,18 @@ from torch import nn
 
 from src.ops.lab import MODELS,RUN
 from src.temporal.dataset import CORPUS
+from src.ingest.manifest import sha,load
+from src.ingest.rwf import ROOT
 from src.temporal.network import DyadGCNLite
 
 BEST = MODELS/"checkpoints/airtlab.pt"
 REPORT = RUN/"metrics.json"
+V2 = MODELS/"checkpoints/rwf-air-v2.pt"
+V2_REPORT = ROOT/"fit.json"
+
+
+def selection(stats):
+    return (stats["balanced_accuracy"],stats["val_f1"],-stats["epoch"])
 
 
 def metrics(y,scores,threshold=.5):
@@ -54,6 +62,7 @@ def write_report(path,data):
 
 
 def train(epochs=80,patience=15):
+    load()
     torch.manual_seed(731)
     RUN.mkdir(exist_ok=True,parents=True)
     BEST.parent.mkdir(exist_ok=True,parents=True)
@@ -69,8 +78,8 @@ def train(epochs=80,patience=15):
     optimizer = torch.optim.AdamW(model.parameters(),lr=.001,weight_decay=.01)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer,epochs)
     history = []
-    best,chosen = -1,0
-    temp = BEST.with_suffix(".training")
+    best,chosen = (-1.,-1.,0),0
+    temp = V2.with_suffix(".training")
     for epoch in range(1,epochs+1):
         model.train()
         losses = []
@@ -84,25 +93,29 @@ def train(epochs=80,patience=15):
         scheduler.step()
         stats = evaluate(model,*validation)
         f1 = stats["scene"]["f1"]
-        history.append(dict(epoch=epoch,loss=float(torch.stack(losses).mean()),val_f1=f1))
-        if f1 > best:
+        balanced = (stats["scene"]["recall"]+1-stats["scene"]["fpr"])/2
+        history.append(dict(epoch=epoch,loss=float(torch.stack(losses).mean()),val_f1=f1,
+                            balanced_accuracy=balanced))
+        rank = selection(history[-1])
+        if rank > best:
             selected = stats
-            best,chosen = f1,epoch
+            best,chosen = rank,epoch
             torch.save(model.state_dict(),temp)
-        write_report(RUN/"progress.json",history)
+        write_report(ROOT/"progress.json",history)
         if epoch==1 or epoch%5==0:
             print(history[-1],flush=True)
         if epoch-chosen >= patience:
             break
-    test = split=="test"
     winner = load_model(temp)
-    report = dict(source="AIRTLab B",seed=731,threshold=.5,locked=False,
+    if evaluate(winner,*validation)!=selected:
+        raise ValueError("Khác kết quả khi nạp lại trọng số")
+    report = dict(source="RWF-2000 + AIRTLab",seed=731,threshold=.5,locked=False,
                   parameters=sum(p.numel() for p in winner.parameters()),
-                  best_epoch=chosen,history=history,val=selected,
-                  test=evaluate(winner,x[test],y[test],g[test]))
-    temp.replace(BEST)
-    write_report(REPORT,report)
-    print("Best",chosen,"parameters",report["parameters"],"test",report["test"])
+                  best_epoch=chosen,history=history,val=selected,model=sha(temp),
+                  corpus=sha(CORPUS),classroom_clips=0)
+    temp.replace(V2)
+    write_report(V2_REPORT,report)
+    print("Best",chosen,"parameters",report["parameters"],"validation",selected)
 
 
 if __name__ == "__main__":
