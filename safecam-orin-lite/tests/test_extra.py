@@ -117,6 +117,9 @@ class ExtraTrainingTests(unittest.TestCase):
                     self.assertEqual(w.edition.currentIndex(),2)
                     self.assertFalse(w.summary.isHidden())
                     data = json.loads(V3_REPORT.read_text("utf8"))
+                    from scripts.compare_pc import REPLAY
+                    if REPLAY.exists():
+                        data["queue"] = json.loads(REPLAY.read_text("utf8"))["queue"]["local"]
                     for i,key in enumerate(["queue","scene"]):
                         w.measure.setCurrentIndex(i)
                         row = data["queue"] if key=="queue" else data["scores"]["scene"]

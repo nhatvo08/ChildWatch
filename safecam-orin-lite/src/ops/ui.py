@@ -20,6 +20,7 @@ from src.temporal.train import V2,V3
 from src.perception.pipeline import Pipeline
 from src.privacy.privacy import Privacy,Buffer
 from src.perception.pose import Pose, read_video
+from src.ingest.sample import choose_sample
 
 from src.ingest.manifest import SAMPLE
 STYLE = """
@@ -123,7 +124,9 @@ class Window(Review,Metrics,QWidget):
         heading = QHBoxLayout()
         heading.addWidget(label("Phân tích video","title"))
         heading.addStretch()
-        heading.addWidget(button("Dùng video mẫu",lambda:self.open_video(SAMPLE)))
+        self.sample_button = button("Dùng video mẫu",self.random_test)
+        self.sample_button.setToolTip("Chọn ngẫu nhiên một video trong tập kiểm tra")
+        heading.addWidget(self.sample_button)
         heading.addWidget(button("+  Mở video", self.browse, True))
         self.viewer.addLayout(heading)
         self.status = label("Chọn video trên máy để bắt đầu.","muted")
@@ -146,7 +149,6 @@ class Window(Review,Metrics,QWidget):
         self.viewer.addLayout(options)
         self.review_limit = label("","muted")
         self.review_limit.hide()
-        self.viewer.addWidget(self.review_limit)
         body = QHBoxLayout()
         body.setSpacing(16)
         self.viewer.addLayout(body,1)
@@ -235,6 +237,15 @@ class Window(Review,Metrics,QWidget):
         if path:
             self.open_video(Path(path))
 
+    def random_test(self):
+        self.pause()
+        try:
+            path = choose_sample(self.path)
+        except (ValueError,OSError) as exc:
+            self.status.setText(str(exc))
+            return
+        self.open_video(path)
+
     def pause(self):
         self.timer.stop()
         self.playing = False
@@ -262,7 +273,7 @@ class Window(Review,Metrics,QWidget):
         for photo in self.photos:
             photo.clear()
         self.missed.setEnabled(False)
-        self.review_limit.hide()
+        self.clear_overflow()
         weights = (None,V2,V3)[self.model_box.currentIndex()]
         predict = (lambda x:score(x,network(weights))) if weights is not None else score
         self.core = Pipeline(self.fps,predict,fall_enabled=self.fall_toggle.isChecked())
@@ -271,7 +282,7 @@ class Window(Review,Metrics,QWidget):
         self.privacy,self.buffer = Privacy(),Buffer()
         self.safe = np.zeros((384,672,3),np.uint8)
         self.signal = deque(maxlen=120)
-        self.path, self.stream = path, read_video(path,self.fps,portrait_fit=weights==V3)
+        self.path, self.stream = path, read_video(path,self.fps,portrait_fit=True)
         self.canvas.clear()
         self.trace.clear()
         self.count,self.time = 0,0
@@ -290,7 +301,7 @@ class Window(Review,Metrics,QWidget):
             self.original = image
             need_mask = self.time+1e-6 >= self.buffer.due or self.toggles["safe"].isChecked()
             pending = self.face_pool.submit(self.privacy.faces,image) if need_mask else None
-            boxes = self.boxes = detector()(image)
+            boxes = self.boxes = self.core.detect(detector(),image)
             if need_mask:
                 self.safe = self.privacy.apply(image,boxes,pending)
             else:
@@ -300,17 +311,19 @@ class Window(Review,Metrics,QWidget):
             self.people,self.ranked,self.events = self.core.step(self.time,boxes)
             self.buffer.add(self.time,self.safe,self.people,preview=image)
             self.count = len(self.people)
-            scores = [s.scores[-1] for s in [*self.monitor.states.values(),*self.events]
+            scores = [(s.scores[-1],s.key) for s in [*self.monitor.states.values(),*self.events]
                       if s.scores and s.scores[-1] is not None]
-            self.indicator.setText(f"Điểm cao nhất   {max(scores):.2f} / 1" if scores else
-                                   "Đang quan sát" if self.monitor.states else "Chưa có điểm mô hình")
+            peak,key = max(scores,default=(0,()))
+            if key:
+                self.indicator.setText(f"#{key[0]} ↔ #{key[1]}   ·   {peak:.2f} / 1" +
+                                       ("\nĐang kiểm tra thêm" if peak>=self.monitor.threshold else ""))
+            else:
+                self.indicator.setText("Đang quan sát" if self.monitor.states else "Chưa có điểm mô hình")
             self.update_review()
-            if any(s.stage=="YELLOW_WATCH" for s in self.monitor.states.values()):
-                self.indicator.setText("Vượt ngưỡng · Đang kiểm tra thêm")
             if self.privacy.failed:
                 self.indicator.setText("Lỗi che mặt · Đã chặn ảnh lưu")
             self.signal.append((max((p.impulse for p in self.ranked),default=0),
-                                max(scores,default=0)))
+                                peak))
             self.render()
             self.clock.setText(f"{self.time:.2f} s")
             self.status.setText(f"{self.path.name[:52]}    /    {self.fps} fps    /    Xanh   Xung lực tay     •     Cam   Điểm mô hình")
@@ -384,6 +397,7 @@ class Window(Review,Metrics,QWidget):
         if self.stream:
             self.stream.close()
         self.sweep.stop()
+        self.clear_overflow()
         self.original = None
         self.canvas.clear()
         self.previews.clear()

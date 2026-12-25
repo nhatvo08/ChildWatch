@@ -46,6 +46,14 @@ class Dyad:
     duration: float = 0
     surrounded: bool = False
     priority: float = 0
+    crowded: bool = False
+
+
+def reach(j,other,velocity,axis,radius):
+    targets = other[[0,5,6,11,12]]
+    delta = j[7:11,None,:2]-targets[None,:,:2]
+    near = ((delta*delta).sum(2)<radius**2) & (targets[:,2]>=.25)
+    return max(np.where(near.any(1),velocity @ axis,0))
 
 
 def encircled(origin, neighbors):
@@ -62,8 +70,9 @@ class Pairs:
         self.active = {}
         self.previous = {}
         self.since = {}
+        self.rings = {}
 
-    def step(self, t, people, masks=()):
+    def step(self, t, people, masks=(), watching=()):
         dt = 0 if self.last is None else t - self.last
         if not 0 < dt <= .35:
             self.__init__()
@@ -76,6 +85,7 @@ class Pairs:
             center, h = body(j)
             if any(cv2.pointPolygonTest(np.asarray(m, np.float32), tuple(map(float, center)), False)
                    >= 0 for m in masks):
+                self.rings.pop(p.track,None)
                 continue
             old = self.previous.get(p.track)
             velocity = np.zeros((4, 2))
@@ -85,6 +95,13 @@ class Pairs:
                 velocity = (j[7:11,:2]-old[7:11,:2] - (center-body(old)[0])) / (dt*h)
                 velocity[~ok] = 0
             data[p.track] = (j, center, h, velocity)
+        # Keep observed joints once per ID. Only materialize the top eight pairs.
+        self.rings = {k:v for k,v in self.rings.items() if t-v[-1][0]<=.35}
+        for k,(j,*_) in data.items():
+            ring = self.rings.setdefault(k,deque(maxlen=42))
+            ring.append((t,j.copy()))
+            while t-ring[0][0]>3.2+1e-6:
+                ring.popleft()
         self.previous = {k:v[0] for k,v in data.items()}
         group = {k:encircled(a, [b for i, (_, b, _, _) in data.items()
                                 if i != k and np.linalg.norm(b-a) < 2.5*h])
@@ -100,7 +117,14 @@ class Pairs:
             if dist > 4 and key not in self.active:
                 continue
             direction = (cb-ca) / max(norm, 1)
-            impulse = float(max(0, max(va @ direction), max(vb @ -direction)))
+            if len(data)>=7:
+                # A wrist flick in the same direction as a distant child is
+                # insufficient. Require a nearby opposing torso or head.
+                radius = .95*(ha+hb)/2
+                impulse = float(max(0,reach(ja,jb,va,direction,radius),
+                                      reach(jb,ja,vb,-direction,radius)))
+            else:
+                impulse = float(max(0, max(va @ direction), max(vb @ -direction)))
             duration = 0.
             for condition, kind in [(dist < .45, "close"), (around, "group")]:
                 if condition:
@@ -108,6 +132,7 @@ class Pairs:
                     duration = max(duration, t-timers[key,kind])
             trigger = "B" if duration >= 3 else ("K" if dist < 3 and impulse >= 2 else "")
             score = 20*bool(trigger) + min(impulse, 8) + 3*min(duration, 3) + 1/(.3+dist)
+            score += 12*(key in watching) + 1.5*(key in self.active)
             if dist <= 4:
                 ranked.append((score, key, trigger, dist, duration, impulse, around))
         self.since = timers
@@ -116,8 +141,16 @@ class Pairs:
             dyad = self.active.get(key, Dyad(key))
             dyad.priority, dyad.impulse, dyad.distance = score, impulse, dist
             dyad.duration, dyad.trigger, dyad.surrounded = duration, trigger, around
-            dyad.history.append((t, np.stack([data[i][0] for i in key])))
-            while t-dyad.history[0][0] > 3.3:
+            dyad.crowded = len(data)>=7
+            a,b = key
+            if key not in self.active:
+                other = dict(self.rings[b])
+                for at,j in self.rings[a]:
+                    if at in other:
+                        dyad.history.append((at,np.stack((j,other[at]))))
+            else:
+                dyad.history.append((t,np.stack((data[a][0],data[b][0]))))
+            while t-dyad.history[0][0] > 3.2+1e-6:
                 dyad.history.popleft()
             selected[key] = dyad
         self.active = selected

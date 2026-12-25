@@ -1,7 +1,11 @@
 """Review controls. Opening or acknowledging an observation never decides it."""
 from base64 import b64decode
+from dataclasses import dataclass,replace
 from datetime import datetime
 import hashlib
+from math import ceil
+from time import monotonic
+import numpy as np
 from PySide6.QtWidgets import QHBoxLayout,QVBoxLayout,QComboBox,QLineEdit,QListWidget,QCheckBox
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QPixmap
@@ -13,6 +17,25 @@ from src.temporal.feedback import approve,revoke,dataset
 
 CHOICES = {"yes":"Có bạo lực","no":"Không có bạo lực","unsure":"Không chắc",
            "fall_yes":"Có té ngã","fall_no":"Không té ngã"}
+
+
+@dataclass
+class PendingReview:
+    expires: float
+    source: str
+    event: Observation
+    images: tuple[bytes,...]
+
+    def title(self):
+        a,b = self.event.key
+        return f"#{a} ↔ #{b}  ·  {self.event.start:.2f} s"
+
+
+class ReviewPicker(QComboBox):
+    def showPopup(self):
+        # Freeze playback before a new detection can move the selected row.
+        self.window().pause()
+        super().showPopup()
 
 
 class Review:
@@ -32,6 +55,24 @@ class Review:
         bar.addWidget(self.review_pair)
         bar.addWidget(self.missed)
         self.viewer.insertLayout(2,bar)
+        self.overflow = []
+        self.overflow_timer = QTimer(self,singleShot=True)
+        self.overflow_timer.setTimerType(Qt.PreciseTimer)
+        self.overflow_timer.timeout.connect(self.expire_overflow)
+        self.overflow_box = ReviewPicker()
+        self.overflow_box.setPlaceholderText("Chọn cặp cần xem")
+        self.overflow_box.setAccessibleName("Cặp và thời điểm chưa lưu")
+        self.overflow_box.setToolTip("Tối đa 8 cặp trong 60 giây. Chỉ giữ ảnh đã che trong bộ nhớ.")
+        self.overflow_box.activated.connect(self.pause)
+        self.overflow_send = button("Báo thủ công",self.submit_overflow)
+        self.overflow_send.pressed.connect(self.pause)
+        self.overflow_box.currentIndexChanged.connect(lambda i:self.overflow_send.setEnabled(i>=0))
+        overflow_bar = QHBoxLayout()
+        overflow_bar.addWidget(self.review_limit,1)
+        overflow_bar.addWidget(self.overflow_box)
+        overflow_bar.addWidget(self.overflow_send)
+        self.viewer.insertLayout(4,overflow_bar)
+        self.clear_overflow()
         page = self.page("Xác minh")
         head = QHBoxLayout()
         head.addWidget(label("Xác minh tình huống","title"))
@@ -89,6 +130,60 @@ class Review:
         self.sweep.timeout.connect(self.expire)
         self.sweep.start(60000)
         self.refresh()
+
+    def clear_overflow(self):
+        self.overflow.clear()
+        self.overflow_timer.stop()
+        self.overflow_box.clear()
+        self.review_limit.clear()
+        for widget in (self.review_limit,self.overflow_box,self.overflow_send):
+            widget.hide()
+
+    def expire_overflow(self,*,newest=False):
+        now = monotonic()
+        selected = self.overflow_box.currentText()
+        self.overflow = [item for item in self.overflow
+                         if item.expires>now and item.source==self.source]
+        if not self.overflow:
+            self.clear_overflow()
+            return
+        self.overflow_box.clear()
+        self.overflow_box.addItems([item.title() for item in self.overflow])
+        self.overflow_box.setCurrentIndex(0 if newest else self.overflow_box.findText(selected))
+        self.review_limit.setText(f"Đủ 15 mục vàng. Chưa lưu {self.overflow[0].title()}  ·  Giữ tạm 60 s")
+        for widget in (self.review_limit,self.overflow_box,self.overflow_send):
+            widget.show()
+        remaining = min(item.expires for item in self.overflow)-now
+        self.overflow_timer.start(max(1,ceil(1000*remaining)))
+
+    def offer_overflow(self,event,images):
+        # Never retain raw preview frames here. Use the already masked evidence.
+        if len(event.key)!=2:
+            return
+        features = event.features
+        if (event.interrupted or event.missing_pair or not isinstance(features,np.ndarray)
+                or features.shape!=(7,48,17,2) or not np.isfinite(features).all()
+                or np.abs(features).max()>20 or (features[2]>=.25).mean(axis=(0,1)).min()<.20):
+            features = None
+        snapshot = replace(event,scores=list(event.scores),
+                           features=None if features is None else features.copy())
+        item = PendingReview(monotonic()+60,self.source,snapshot,tuple(images))
+        self.overflow = [item]+[r for r in self.overflow if r.event.key!=event.key][:7]
+        self.expire_overflow(newest=True)
+
+    def submit_overflow(self):
+        index = self.overflow_box.currentIndex()
+        if index<0:
+            return
+        item = self.overflow[index]
+        if item.expires<=monotonic() or item.source!=self.source:
+            self.expire_overflow()
+            return
+        self.pause()
+        manual = replace(item.event,stage="MANUAL",channel="manual")
+        if self.receive(manual,item.images):
+            self.overflow.pop(index)
+            self.expire_overflow(newest=True)
 
     def expire(self):
         self.vault.purge()
@@ -208,8 +303,7 @@ class Review:
         key = self.vault.add(self.source,event,images,resolve=True)
         if not key:
             if event.stage=="YELLOW_LOG":
-                self.review_limit.setText("Đã đủ 15 mục vàng hôm nay. Dùng Báo bỏ sót để ghi nhận thủ công.")
-                self.review_limit.show()
+                self.offer_overflow(event,images)
             return None
         existing = self.vault.read(key)
         if preview and existing["start"]==event.start and existing["kind"]==event.stage:

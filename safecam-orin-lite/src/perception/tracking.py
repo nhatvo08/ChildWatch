@@ -15,7 +15,7 @@ class Tracker:
     def __init__(self, fps=12):
         self.backend = BYTETracker(SimpleNamespace(
             track_high_thresh=.25, track_low_thresh=.1, new_track_thresh=.25,
-            track_buffer=fps, match_thresh=.8, fuse_score=True))
+            track_buffer=fps, match_thresh=.8, fuse_score=False))
         self.last = None
         self.trails = {}
 

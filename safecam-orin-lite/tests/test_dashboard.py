@@ -16,15 +16,16 @@ class DashboardTests(unittest.TestCase):
         self.addCleanup(self.w.close)
 
     def test_comparable_rates_and_no_stale_data(self):
-        from scripts.compare_pc import REPORT
+        from scripts.compare_pc import REPORT,REPLAY
         w = self.w
         w.buttons.button(1).click()
         data = json.loads(REPORT.read_text("utf8"))
+        playback = json.loads(REPLAY.read_text("utf8")) if REPLAY.exists() else data
         for scene in (0,1):
             w.measure.setCurrentIndex(scene)
             for i,name in enumerate(("candidate","baseline")):
                 w.edition.setCurrentIndex(i)
-                s = data["scores"][name]["scene"] if scene else data["queue"][name]
+                s = data["scores"][name]["scene"] if scene else playback["queue"][name]
                 total = data["coverage"] if scene else len(data["observations"])
                 n = s["tp"]+s["tn"]
                 self.assertIn(f"{n}/{total}",w.correct.text())

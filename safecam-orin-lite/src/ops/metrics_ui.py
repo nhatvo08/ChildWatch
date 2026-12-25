@@ -9,6 +9,7 @@ from src.ingest.manifest import sha
 from src.ops.lab import DATA
 
 COMPARISON = ROOT/"comparison.json"
+REPLAY = ROOT/"replay.json"
 V3_LABEL = "Bản mới  ·  thêm 3 video"
 COLORS = ("#087963","#357497","#b45b14","#b44155")
 
@@ -159,12 +160,27 @@ class Metrics:
             n,covered = len(report["observations"]),report["coverage"]
             scene = self.measure.currentIndex()==1
             total = covered if scene else n
+            playback = report
+            if not scene and REPLAY.exists():
+                playback = json.loads(REPLAY.read_text("utf8"))
+                required = dict(report["model_sha"])
+                if new:
+                    required["local"] = fit["model"]
+                if (playback["manifest"]!=report["manifest"]
+                        or any(playback["model_sha"].get(k)!=v for k,v in required.items())
+                        or [(r["file"],r["y"]) for r in playback["observations"]]!=
+                           [(r["file"],r["y"]) for r in report["observations"]]):
+                    raise ValueError("Bộ đánh giá thay đổi")
+
             def measured(name):
-                return counts(report["scores"][name]["scene"] if scene else report["queue"][name],total)
+                return counts(report["scores"][name]["scene"] if scene else playback["queue"][name],total)
 
             reference = measured("candidate" if edition else "baseline")
             if new:
-                tp,tn,fp,fn = counts(fit["scores"]["scene"] if scene else fit["queue"],total)
+                if scene or playback is report:
+                    tp,tn,fp,fn = counts(fit["scores"]["scene"] if scene else fit["queue"],total)
+                else:
+                    tp,tn,fp,fn = measured("local")
                 if tp+fn!=reference[0]+reference[3]:
                     raise ValueError("Phân bố nhãn khác bản thử")
             else:
@@ -174,7 +190,8 @@ class Metrics:
             curve_name = "bản mới" if new else "bản thử"
             self.epochs.setText(f"Quá trình học của {curve_name}    ·    Chọn vòng {chosen}/{len(history)}")
             method = (f"Ngưỡng trung bình 0,5 trên {covered}/{n} video đủ dữ liệu cặp."
-                      if scene else "Tính là có báo khi video có ít nhất một yêu cầu xác minh, trước khi lọc trùng và giới hạn theo ngày.")
+                      if scene else "Phát lại trên PC. Có ít nhất một yêu cầu xác minh trước khi lọc trùng và áp hạn mức."
+                      if playback is not report else "Báo cáo cũ trước khi cập nhật theo dõi. Cần đo lại trên PC.")
             self.scope.setText(f"RWF-2000    /    {tp+fn} video bạo lực  ·  {tn+fp} video bình thường     /     {method}")
             self.accuracy.setText(percent(tp+tn,total))
             self.correct.setText(f"Đúng {tp+tn}/{total} video")

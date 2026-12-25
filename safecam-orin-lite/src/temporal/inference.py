@@ -60,6 +60,8 @@ class Monitor:
     def __init__(self,predict=score,threshold=.5):
         self.states,self.cooldown = {},{}
         self.predict,self.threshold = predict,threshold
+        self.last = None
+        self.impacts = {}
 
     def finish(self):
         partial = []
@@ -73,9 +75,21 @@ class Monitor:
         return partial
 
     def tick(self,t,ranked):
+        if self.last is not None and (t<=self.last or t-self.last>1):
+            self.states.clear()
+            self.cooldown.clear()
+            self.impacts.clear()
+        self.last = t
         current = {d.key:d for d in ranked}
         self.cooldown = {k:v for k,v in self.cooldown.items() if v>t}
+        self.impacts = {k:at for k,at in self.impacts.items() if t-at<=.5}
         for d in ranked:
+            if d.trigger=="K" and d.crowded:
+                # Suppress isolated joint jitter and require reliable history in crowds.
+                previous = self.impacts.get(d.key)
+                self.impacts[d.key] = t
+                if len(d.history)<6 or (previous is None and d.impulse<5):
+                    continue
             if d.trigger and d.key not in self.states and d.key not in self.cooldown:
                 self.states[d.key] = Observation(d.key,t,d.trigger,last=t)
         done = []
@@ -118,5 +132,6 @@ class Monitor:
                 s.features = None
             done.append(s)
             del self.states[key]
-            self.cooldown[key] = t+3
+            # An interrupted or inconclusive track should not mask a new impact.
+            self.cooldown[key] = t+(.5 if s.stage in ("NORMAL","YELLOW_LOG") else 3.)
         return done

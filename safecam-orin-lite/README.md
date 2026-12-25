@@ -51,6 +51,12 @@ Lệnh tạo một bản mới trên môi trường đã có V2 là `python -m s
 
 ## Sử dụng trên máy đã thiết lập
 
+**Dùng video mẫu** chọn ngẫu nhiên trong 18 video test của danh mục và tránh lặp ngay khi còn lựa chọn. Tất cả các bản phát đều giữ tỷ lệ video dọc. Trên PC, cảnh đông người có thể chạy thêm một lượt Pose trên vùng tập trung nhiều người nhỏ. Lượt này tăng chi phí xử lý, chưa có phép đo trên Jetson. Mã theo dõi tạm có thể thay đổi khi chạy phiên bản khác, không dùng để xác định danh tính.
+
+Ứng dụng giữ 3,2 giây khớp theo từng mã, chỉ ghép quan sát cùng lúc cho tối đa tám cặp ưu tiên. Khi mất dấu quá 0,35 giây, không nối lịch sử mới vào đoạn trước. Điểm cam đi kèm mã cặp trong bảng bên phải. Nếu nhật ký vàng đủ 15 mục trong ngày, tối đa tám cặp gần nhất còn trong bộ nhớ 60 giây, với ảnh đã che. Chọn đúng cặp và thời điểm rồi bấm **Báo thủ công** để tạo một mục cần xác minh. Không có nhãn tự động.
+
+Sau khi thay bộ theo dõi, chạy `python -m scripts.compare_pc --replay` để cập nhật phép đo **Yêu cầu xác minh** trên cùng tập test, xem `runtime/data-v2/replay.json`. Báo cáo cũ được giữ riêng. Phép đo theo cảnh dùng khung xương đã trích lúc huấn luyện. Với V2 và V3, phát lại 18 video cho 9 có báo đúng, 5 bình thường đúng, 4 báo nhầm và 0 bỏ sót theo nhãn mức video. Có báo trong video không chứng minh đã chọn đúng cặp hoặc đúng thời điểm. Các video lớp học do người dùng đưa ra chỉ dùng kiểm tra lỗi, không tham gia phép đo 18 video.
+
 Mở `start.cmd` trong thư mục này. Nhấn **Dùng video mẫu** hoặc **Mở video**, sau đó nhấn **Phát**. Theo yêu cầu thử trên PC, mặc định xem hình ảnh gốc không che mặt. Bật **Che mặt khi xem** để chỉ xem nền giảm chi tiết và ảnh xác minh đã che. Tắt **Hình ảnh video** để xem riêng khung xương. Nếu lớp che lỗi, bản lưu hiện ảnh đen. Không sử dụng video thật có người chưa đồng thuận.
 
 Ở **Phân tích video**, chọn AIRTLab (mặc định) hoặc RWF + AIRTLab. Khi đổi mô hình hoặc bật **Theo dõi té ngã**, video sẽ phân tích lại từ đầu. Kênh F thử nghiệm dùng tư thế một người và thời gian nằm ngang ít nhất 1,5 giây. Khi nhận được gợi ý, người xem chọn **Có té ngã**, **Không té ngã** hoặc **Không chắc**. Các mục này không dùng để huấn luyện bạo lực.
