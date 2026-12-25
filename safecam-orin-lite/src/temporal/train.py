@@ -29,10 +29,10 @@ def augment(x):
     return x * (torch.rand_like(x[:,2:3]) > .04)
 
 
-def load_model(path=BEST):
+def load_model(path=BEST,device=None):
     model = DyadGCNLite()
     model.load_state_dict(torch.load(path,map_location="cpu",weights_only=True))
-    return model.cuda().eval()
+    return model.to(device or ("cuda" if torch.cuda.is_available() else "cpu")).eval()
 
 
 @torch.inference_mode()

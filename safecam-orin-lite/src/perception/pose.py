@@ -17,7 +17,8 @@ class Person:
 
 
 class Pose:
-    def __init__(self):
+    def __init__(self,device=0):
+        self.device = device
         self.model = YOLO(str(validate(PRETRAINED / "yolo26s-pose.pt")), task="pose")
 
     def __call__(self, frame):
@@ -26,7 +27,7 @@ class Pose:
     def batch(self, frames):
         if any(frame.shape != (384, 672, 3) for frame in frames):
             raise ValueError("Cần ảnh BGR 672 × 384")
-        results = self.model.predict(frames, imgsz=(384, 672), device=0, half=False,
+        results = self.model.predict(frames, imgsz=(384, 672), device=self.device, half=False,
                                      conf=0.10, verbose=False, save=False)
         return [self.people(r) for r in results]
 

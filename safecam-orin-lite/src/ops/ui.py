@@ -16,11 +16,9 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
 from src.ops.lab import DATA, config
 from src.notify.review import Review
 from src.temporal.train import REPORT
-from src.temporal.inference import Monitor
+from src.perception.pipeline import Pipeline
 from src.privacy.privacy import Privacy,Buffer
 from src.perception.pose import Pose, read_video
-from src.perception.tracking import Tracker
-from src.perception.dyad import Pairs
 
 SAMPLE = DATA / "raw/violence-detection-dataset/non-violent/cam1/1.mp4"
 STYLE = """
@@ -274,9 +272,10 @@ class Window(Review,QWidget):
         for photo in self.photos:
             photo.clear()
         self.missed.setEnabled(False)
-        self.tracker, self.pairs = Tracker(self.fps), Pairs()
+        self.core = Pipeline(self.fps)
+        self.tracker,self.pairs,self.monitor = self.core.tracker,self.core.pairs,self.core.monitor
         self.people, self.ranked = [], []
-        self.monitor,self.privacy,self.buffer = Monitor(),Privacy(),Buffer()
+        self.privacy,self.buffer = Privacy(),Buffer()
         self.safe = np.zeros((384,672,3),np.uint8)
         self.signal = deque(maxlen=120)
         self.path, self.stream = path, read_video(path,self.fps)
@@ -305,11 +304,9 @@ class Window(Review,QWidget):
                 self.safe = None
                 # Age the previous masks even if this frame is never recorded.
                 self.privacy.recent.append(np.zeros(image.shape[:2],np.uint8))
-            self.people = self.tracker.update(self.time,boxes)
+            self.people,self.ranked,self.events = self.core.step(self.time,boxes)
             self.buffer.add(self.time,self.safe,self.people,preview=image)
             self.count = len(self.people)
-            self.ranked = self.pairs.step(self.time,self.people)
-            self.events = self.monitor.tick(self.time,self.ranked)
             scores = [s.scores[-1] for s in [*self.monitor.states.values(),*self.events]
                       if s.scores and s.scores[-1] is not None]
             self.indicator.setText(f"Điểm cao nhất   {max(scores):.2f} / 1" if scores else

@@ -11,8 +11,10 @@ network = cache(load_model)
 
 
 @torch.inference_mode()
-def score(x):
-    return float(network()(torch.from_numpy(x[None]).cuda()).softmax(1)[0,1])
+def score(x,model=None):
+    model = network() if model is None else model
+    arg = torch.from_numpy(x[None]).to(next(model.parameters()).device)
+    return float(model(arg).softmax(1)[0,1])
 
 
 def aftermath(d,t):
