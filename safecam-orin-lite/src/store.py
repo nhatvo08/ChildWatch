@@ -1,0 +1,117 @@
+"""Windows per-user DPAPI. Only encrypted payloads enter the local SQLite queue."""
+from base64 import b64encode
+from contextlib import closing,contextmanager
+import ctypes as ct
+from datetime import date
+import hashlib
+import json
+import sqlite3
+import time
+
+import numpy as np
+
+from .lab import RUN,config
+
+
+class Blob(ct.Structure):
+    _fields_ = [("size",ct.c_uint32),("data",ct.c_void_p)]
+
+
+def protect(data,decrypt=False):
+    buf = ct.create_string_buffer(data)
+    src = Blob(len(data),ct.addressof(buf))
+    dst = Blob()
+    crypto = ct.WinDLL("crypt32",use_last_error=True)
+    fn = crypto.CryptUnprotectData if decrypt else crypto.CryptProtectData
+    if not fn(ct.byref(src),None,None,None,None,1,ct.byref(dst)):
+        raise ct.WinError(ct.get_last_error())
+    try:
+        return ct.string_at(dst.data,dst.size)
+    finally:
+        ct.windll.kernel32.LocalFree(ct.c_void_p(dst.data))
+
+
+def encode(row):
+    return protect(json.dumps(row,allow_nan=False).encode())
+
+
+def decode(payload):
+    return json.loads(protect(payload,True))
+
+
+class Vault:
+    def __init__(self,root=None):
+        self.root = root or RUN/"private"
+        self.root.mkdir(exist_ok=True,parents=True)
+        self.file = self.root/"queue.db"
+        self.ttl = config()["retention_days"]*86400
+        with self.transaction() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY,expires REAL,payload BLOB)")
+        self.purge()
+
+    @contextmanager
+    def transaction(self):
+        with closing(sqlite3.connect(self.file)) as db, db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def purge(self,now=None):
+        with self.transaction() as db:
+            db.execute("DELETE FROM cases WHERE expires<=?",(time.time() if now is None else now,))
+
+    def rows(self):
+        self.purge()
+        with self.transaction() as db:
+            return [decode(payload) for payload, in db.execute("SELECT payload FROM cases ORDER BY expires DESC")]
+
+    def add(self,source,event,images):
+        if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL"):
+            return None
+        if len(images)!=3 or sum(map(len,images))>105000:
+            raise ValueError("Cần ba ảnh đã che mặt")
+        now = time.time()
+        key = hashlib.sha256(f"{source}-{event.key}-{event.start:.2f}".encode()).hexdigest()
+        row = dict(id=key,source=source,created=now,expires=now+self.ttl,start=event.start,
+                   pair=list(event.key),kind=event.stage,channel=event.channel,scores=event.scores,
+                   images=[b64encode(x).decode() for x in images],features=None,ack=None,
+                   decision=None,when=None,note="")
+        if event.features is not None:
+            row["features"] = b64encode(np.asarray(event.features,"<f4").tobytes()).decode()
+        with self.transaction() as db:
+            records = [decode(p) for p, in db.execute("SELECT payload FROM cases WHERE expires>?",(now,))]
+            if any(r["source"]==source and r["pair"]==row["pair"]
+                   and abs(r["start"]-event.start)<2.5 for r in records):
+                return None
+            if event.stage=="YELLOW_LOG" and sum(
+                    r["kind"]=="YELLOW_LOG" and date.fromtimestamp(r["created"])==date.today()
+                    for r in records)>=15:
+                return None
+            db.execute("INSERT INTO cases VALUES (?,?,?)",(key,row["expires"],encode(row)))
+        return key
+
+    def _read(self,db,key):
+        value = db.execute("SELECT payload FROM cases WHERE id=? AND expires>?",(key,time.time())).fetchone()
+        if not value:
+            raise ValueError("Mục đã hết hạn")
+        return decode(value[0])
+
+    def read(self,key):
+        with self.transaction() as db:
+            return self._read(db,key)
+
+    def change(self,key,update):
+        with self.transaction() as db:
+            row = self._read(db,key)
+            update(row)
+            db.execute("UPDATE cases SET payload=? WHERE id=?",(encode(row),key))
+
+    def ack(self,key):
+        self.change(key,lambda r:r.update(ack=r["ack"] or time.time()))
+
+    def decide(self,key,decision,note):
+        def apply(row):
+            if row["decision"] is not None or decision not in ("yes","no","unsure"):
+                raise ValueError("Kết quả không hợp lệ hoặc đã xác minh")
+            row.update(decision=decision,when=time.time(),note=note.strip()[:400])
+        self.change(key,apply)

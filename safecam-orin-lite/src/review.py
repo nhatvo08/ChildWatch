@@ -1,0 +1,160 @@
+"""Review controls. Opening or acknowledging an observation never decides it."""
+from base64 import b64decode
+from datetime import datetime
+import hashlib
+from PySide6.QtWidgets import QHBoxLayout,QVBoxLayout,QComboBox,QLineEdit,QListWidget
+from PySide6.QtCore import Qt,QTimer
+from PySide6.QtGui import QPixmap
+
+from .dyad import tensor
+from .inference import Observation
+from .store import Vault
+
+CHOICES = {"yes":"Có bạo lực","no":"Không có bạo lực","unsure":"Không chắc"}
+
+
+class Review:
+    def setup_review(self,root):
+        from .ui import button,label,panel
+        self.vault = Vault(root)
+        self.source = None
+        self.notice = button("",lambda:self.buttons.button(2).click(),True)
+        self.missed = button("Báo bỏ sót",self.report_missed)
+        self.missed.setEnabled(False)
+        self.review_pair = QComboBox()
+        bar = QHBoxLayout()
+        bar.addWidget(self.notice)
+        bar.addStretch()
+        bar.addWidget(label("Cặp cần xem","muted"))
+        bar.addWidget(self.review_pair)
+        bar.addWidget(self.missed)
+        self.viewer.insertLayout(2,bar)
+        page = self.page("Xác minh")
+        head = QHBoxLayout()
+        head.addWidget(label("Xác minh tình huống","title"))
+        head.addStretch()
+        self.filter = QComboBox()
+        self.filter.addItems(["Chờ xác minh","Lịch sử","Có bạo lực","Không có bạo lực","Không chắc"])
+        head.addWidget(self.filter)
+        page.addLayout(head)
+        self.queue = QListWidget()
+        self.queue.setMaximumHeight(136)
+        page.addWidget(self.queue)
+        card,self.review_body = panel(QVBoxLayout)
+        page.addWidget(card,1)
+        self.context = label("","metric")
+        self.review_body.addWidget(self.context)
+        strip = QHBoxLayout()
+        self.photos = []
+        for _ in range(3):
+            photo = label("","canvas")
+            photo.setAlignment(Qt.AlignCenter)
+            photo.setMinimumSize(180,125)
+            self.photos.append(photo)
+            strip.addWidget(photo,1)
+        self.review_body.addLayout(strip)
+        self.review_body.addWidget(label("Ba mốc gần nhất có sẵn  ·  Đã che mặt  ·  Có thể trùng khi video ngắn","muted"))
+        self.note = QLineEdit()
+        self.note.setMaxLength(400)
+        self.note.setPlaceholderText("Ghi chú tình huống, tránh thông tin định danh")
+        self.note.setMinimumHeight(36)
+        self.review_body.addWidget(self.note)
+        actions = QHBoxLayout()
+        self.acknowledge = button("Đã xem",self.ack)
+        actions.addWidget(self.acknowledge)
+        actions.addStretch()
+        self.choices = {}
+        for k,text in CHOICES.items():
+            self.choices[k] = button(text,lambda v=k:self.decide(v))
+            actions.addWidget(self.choices[k])
+        self.review_body.addLayout(actions)
+        self.filter.currentIndexChanged.connect(self.refresh)
+        self.queue.currentRowChanged.connect(self.show_case)
+        self.sweep = QTimer(self)
+        self.sweep.timeout.connect(self.expire)
+        self.sweep.start(60000)
+        self.refresh()
+
+    def expire(self):
+        self.vault.purge()
+        if any(datetime.now().timestamp()>=r["expires"] for r in self.records):
+            self.refresh()
+
+    def refresh(self):
+        rows = self.vault.rows()
+        pending = sum(r["decision"] is None for r in rows)
+        self.notice.setText(f"Cần xác minh   ·   {pending}" if pending else "Không có mục chờ")
+        index = self.filter.currentIndex()
+        self.records = [r for r in rows if (r["decision"] is None if not index else
+                        r["decision"] is not None if index==1 else r["decision"]==list(CHOICES)[index-2])]
+        self.queue.blockSignals(True)
+        self.queue.clear()
+        for row in self.records:
+            stamp = datetime.fromtimestamp(row["created"]).strftime("%d/%m  %H:%M:%S")
+            text = CHOICES.get(row["decision"],"Đã xem · Chờ xác minh" if row["ack"] else "Cần xác minh")
+            self.queue.addItem(f"  {stamp}      /      {row['start']:.2f} s      /      {text}")
+        self.queue.setCurrentRow(0 if self.records else -1)
+        self.queue.blockSignals(False)
+        self.show_case(self.queue.currentRow())
+
+    def show_case(self,index):
+        row = self.records[index] if index>=0 else None
+        self.selected = row
+        editable = bool(row and not row["decision"])
+        for b in (self.acknowledge,*self.choices.values(),self.note):
+            b.setEnabled(editable)
+        self.acknowledge.setEnabled(editable and not row["ack"])
+        self.note.setText(row["note"] if row else "")
+        for i,w in enumerate(self.photos):
+            w.clear()
+            if row:
+                p = QPixmap()
+                p.loadFromData(b64decode(row["images"][i]),"JPG")
+                w.setPixmap(p.scaled(262,150,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        if row:
+            name = "Người dùng báo bỏ sót" if row["kind"]=="MANUAL" else "Tình huống cần xem"
+            self.context.setText(f"{name}    ·    ID tạm {row['pair']}    ·    {row['start']:.2f} s")
+        else:
+            self.context.setText("Chưa có tình huống trong danh sách này")
+
+    def ack(self):
+        self.vault.ack(self.selected["id"])
+        self.refresh()
+
+    def decide(self,value):
+        self.vault.decide(self.selected["id"],value,self.note.text())
+        self.refresh()
+
+    def receive(self,event,images):
+        if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL"):
+            return
+        if self.source is None:
+            with self.path.open("rb") as file:
+                self.source = hashlib.file_digest(file,"sha256").hexdigest()
+        key = self.vault.add(self.source,event,images)
+        if key:
+            self.filter.setCurrentIndex(0)
+            self.refresh()
+            if event.stage=="RED_CONFIRMED":
+                self.pause()
+
+    def report_missed(self):
+        self.pause()
+        key = self.review_pair.currentData()
+        d = next((x for x in self.ranked if x.key==key),None)
+        x = tensor(d.history) if d and len(d.history)>=10 else None
+        event = Observation(key or (),self.time,"manual","MANUAL",features=x)
+        self.receive(event,self.buffer.three(max(0,self.time-2.5)))
+        self.buttons.button(2).click()
+
+    def update_review(self):
+        key = self.review_pair.currentData()
+        self.review_pair.clear()
+        self.review_pair.addItem("Chưa rõ",None)
+        for d in self.ranked:
+            self.review_pair.addItem(f"#{d.key[0]} ↔ #{d.key[1]}",d.key)
+            if d.key == key:
+                self.review_pair.setCurrentIndex(self.review_pair.count()-1)
+        self.missed.setEnabled(True)
+        for event in self.events:
+            self.receive(event,self.buffer.three(event.start))

@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .lab import DATA, config
+from .review import Review
 from .train import REPORT
 from .inference import Monitor
 from .privacy import Privacy,Buffer
@@ -84,8 +85,8 @@ def detector():
     return Pose()
 
 
-class Window(QWidget):
-    def __init__(self):
+class Window(Review,QWidget):
+    def __init__(self,vault_dir=None):
         super().__init__()
         if "Segoe UI" not in QFontDatabase.families():
             for name in ("segoeui", "segoeuib", "seguisym"):
@@ -188,6 +189,7 @@ class Window(QWidget):
         summary.addWidget(self.confusion)
         summary.addWidget(button("Đọc lại báo cáo",self.reload_metrics))
         self.reload_metrics()
+        self.setup_review(vault_dir)
         self.nav.addStretch()
         self.nav.addWidget(label("●   Chế độ quan sát\n     Chỉ lưu trên máy"))
         self.buttons.button(0).click()
@@ -229,6 +231,8 @@ class Window(QWidget):
     def select(self,index):
         self.pause()
         self.pages.setCurrentIndex(index)
+        if index==2:
+            self.refresh()
 
     def browse(self):
         self.pause()
@@ -258,6 +262,8 @@ class Window(QWidget):
         self.pause()
         if self.stream:
             self.stream.close()
+        self.source = None
+        self.missed.setEnabled(False)
         self.tracker, self.pairs = Tracker(self.fps), Pairs()
         self.people, self.ranked = [], []
         self.monitor,self.privacy,self.buffer = Monitor(),Privacy(),Buffer()
@@ -285,6 +291,9 @@ class Window(QWidget):
                       if s.scores and s.scores[-1] is not None]
             self.indicator.setText(f"Điểm cao nhất   {max(scores):.2f} / 1" if scores else
                                    "Đang quan sát" if self.monitor.states else "Chưa có điểm mô hình")
+            self.update_review()
+            if any(s.stage=="YELLOW_WATCH" for s in self.monitor.states.values()):
+                self.indicator.setText("Vượt ngưỡng · Đang kiểm tra thêm")
             if self.privacy.failed:
                 self.indicator.setText("Lỗi che mặt · Đã ẩn nền")
             self.signal.append((max((p.impulse for p in self.ranked),default=0),
