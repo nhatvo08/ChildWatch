@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QHBoxLayout,QVBoxLayout,QComboBox,QLineEdit,QListW
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QPixmap
 
+from src.ingest.buffer import Buffer,CLIP_FPS
 from src.perception.dyad import tensor
 from src.temporal.inference import Observation
 from src.notify.store import Vault
@@ -46,6 +47,17 @@ class Review:
         self._source_future = None
         self._all_rows = []
         self.previews = {}
+        self.clip_previews = {}
+        self._clip_frames = []
+        self._clip_index = 0
+        self._clip_fps = CLIP_FPS
+        self._clip_source = ""
+        self._clip_playing = False
+        self._clip_privacy = None
+        self._last_viewed_case = None
+        self._paused_for_review = False
+        self.clip_timer = QTimer(self)
+        self.clip_timer.timeout.connect(self._advance_clip)
         self.notice = button("",self.open_pending,True)
         self.missed = button("Báo bỏ sót",self.report_missed)
         self.missed.setEnabled(False)
@@ -84,23 +96,53 @@ class Review:
         head.addWidget(self.filter)
         page.addLayout(head)
         self.queue = QListWidget()
-        self.queue.setMaximumHeight(136)
+        self.queue.setMaximumHeight(112)
         page.addWidget(self.queue)
         card,self.review_body = panel(QVBoxLayout)
+        self.review_body.setSpacing(10)
         page.addWidget(card,1)
         self.context = label("","metric")
         self.review_body.addWidget(self.context)
+        evidence = QHBoxLayout()
+        evidence.setSpacing(14)
+        clip_col = QVBoxLayout()
+        clip_col.setSpacing(6)
+        clip_col.addWidget(label("ĐOẠN VIDEO BẰNG CHỨNG  ·  ~6 GIÂY","label"))
+        self.clip_view = label("Chưa có đoạn video","canvas")
+        self.clip_view.setAlignment(Qt.AlignCenter)
+        self.clip_view.setFixedSize(368,207)
+        clip_col.addWidget(self.clip_view)
+        clip_bar = QHBoxLayout()
+        self.clip_play = button("Phát clip",self.toggle_clip,True)
+        self.clip_replay = button("Xem lại",self.replay_clip)
+        self.clip_info = label("","muted")
+        for w in (self.clip_play,self.clip_replay,self.clip_info):
+            clip_bar.addWidget(w)
+        clip_bar.addStretch()
+        clip_col.addLayout(clip_bar)
+        evidence.addLayout(clip_col)
+        thumbs_col = QVBoxLayout()
+        thumbs_col.setSpacing(6)
+        thumbs_col.addWidget(label("3 ẢNH MỐC  ·  TRƯỚC / ĐỈNH / SAU","label"))
         strip = QHBoxLayout()
+        strip.setSpacing(8)
         self.photos = []
         for _ in range(3):
             photo = label("","canvas")
             photo.setAlignment(Qt.AlignCenter)
-            photo.setMinimumSize(180,125)
+            photo.setMinimumSize(172,100)
+            photo.setMaximumHeight(124)
             self.photos.append(photo)
             strip.addWidget(photo,1)
-        self.review_body.addLayout(strip)
+        thumbs_col.addLayout(strip)
+        thumbs_col.addStretch()
         self.photo_mode = label("","muted")
-        self.review_body.addWidget(self.photo_mode)
+        self.photo_mode.setWordWrap(True)
+        thumbs_col.addWidget(self.photo_mode)
+        self.audit_label = label("","muted")
+        thumbs_col.addWidget(self.audit_label)
+        evidence.addLayout(thumbs_col,1)
+        self.review_body.addLayout(evidence)
         self.note = QLineEdit()
         self.note.setMaxLength(400)
         self.note.setPlaceholderText("Ghi chú tình huống, tránh thông tin định danh")
@@ -191,8 +233,128 @@ class Review:
         self.vault.purge()
         now = datetime.now().timestamp()
         self.previews = {k:v for k,v in self.previews.items() if v[0]>now}
+        self.clip_previews = {k:v for k,v in self.clip_previews.items() if v[0]>now}
         if any(datetime.now().timestamp()>=r["expires"] for r in self.records):
             self.refresh()
+
+    def stop_clip(self):
+        self.clip_timer.stop()
+        self._clip_playing = False
+        if hasattr(self,"clip_play"):
+            self.clip_play.setText("Phát clip")
+
+    def _show_clip_frame(self):
+        if not self._clip_frames:
+            return
+        t,pm = self._clip_frames[self._clip_index]
+        self.clip_view.setPixmap(pm.scaled(self.clip_view.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        self.clip_info.setText(f"{t:.2f} s  ·  {self._clip_index+1}/{len(self._clip_frames)}  ·  {self._clip_source}")
+
+    def _advance_clip(self):
+        if not self._clip_frames:
+            self.stop_clip()
+            return
+        if self._clip_index+1>=len(self._clip_frames):
+            self.stop_clip()
+            return
+        self._clip_index += 1
+        self._show_clip_frame()
+
+    def toggle_clip(self):
+        if not self._clip_frames:
+            return
+        if self._clip_playing:
+            self.stop_clip()
+            return
+        if self._clip_index+1>=len(self._clip_frames):
+            self._clip_index = 0
+            self._show_clip_frame()
+        self._clip_playing = True
+        self.clip_play.setText("Tạm dừng")
+        self.clip_timer.start(max(40,round(1000/max(self._clip_fps,1))))
+
+    def replay_clip(self):
+        if not self._clip_frames:
+            return
+        self.stop_clip()
+        self._clip_index = 0
+        self._show_clip_frame()
+        self._clip_playing = True
+        self.clip_play.setText("Tạm dừng")
+        self.clip_timer.start(max(40,round(1000/max(self._clip_fps,1))))
+
+    def load_clip(self,row):
+        from src.ops.ui import pixmap
+        self.stop_clip()
+        self._clip_frames = []
+        self._clip_index = 0
+        self._clip_fps = CLIP_FPS
+        self._clip_source = ""
+        if not row:
+            self.clip_view.clear()
+            self.clip_view.setText("Chưa có đoạn video")
+            self.clip_info.setText("")
+            self.clip_play.setEnabled(False)
+            self.clip_replay.setEnabled(False)
+            return
+        safe_only = self.toggles["safe"].isChecked()
+        ram_clip = None if safe_only else self.clip_previews.get(row["id"])
+        if ram_clip and ram_clip[1]:
+            self._clip_frames = [(t,pixmap(img)) for t,img in ram_clip[1]]
+            self._clip_fps = CLIP_FPS
+            self._clip_source = "Clip gốc RAM"
+        else:
+            sealed = None
+            try:
+                sealed = self.vault.read_clip(row["id"])
+            except (OSError,ValueError):
+                sealed = None
+            if sealed and sealed.get("frames"):
+                frames = []
+                for t,b64 in sealed["frames"]:
+                    p = QPixmap()
+                    p.loadFromData(b64decode(b64),"JPG")
+                    if not p.isNull():
+                        frames.append((float(t),p))
+                self._clip_frames = frames
+                self._clip_fps = float(sealed.get("fps") or CLIP_FPS)
+                self._clip_source = "Clip đã che mặt"
+            else:
+                preview = None if safe_only else self.previews.get(row["id"])
+                base_t = float(row["start"])
+                offsets = (max(0.,base_t-.5),base_t+1.,base_t+2.5)
+                frames = []
+                for idx,t in enumerate(offsets):
+                    if preview:
+                        p = pixmap(preview[1][idx])
+                    else:
+                        p = QPixmap()
+                        p.loadFromData(b64decode(row["images"][idx]),"JPG")
+                    frames.append((t,p))
+                self._clip_frames = frames
+                self._clip_fps = 1.5
+                self._clip_source = "3 ảnh mốc"
+        ready = bool(self._clip_frames)
+        self.clip_play.setEnabled(ready)
+        self.clip_replay.setEnabled(ready)
+        if ready:
+            self._show_clip_frame()
+        else:
+            self.clip_view.clear()
+            self.clip_info.setText("Chưa có đoạn video")
+
+    def _build_and_save_clip(self,key,snapshot,pair_key):
+        try:
+            if self._clip_privacy is None:
+                from src.privacy.privacy import Privacy
+                self._clip_privacy = Privacy()
+            self._clip_privacy.recent.clear()
+            clip_data = Buffer.encode_masked_clip(snapshot,pair_key,self._clip_privacy)
+            if clip_data:
+                self.vault.save_clip(key,clip_data)
+        except Exception:
+            # Fail-closed: never store an unmasked or partial clip on disk.
+            return
 
     def open_pending(self):
         self.filter.setCurrentIndex(0)
@@ -247,8 +409,8 @@ class Review:
         self.acknowledge.setEnabled(editable and not row["ack"])
         self.note.setText(row["note"] if row else "")
         preview = None if not row or self.toggles["safe"].isChecked() else self.previews.get(row["id"])
-        mode = "Ảnh gốc trong RAM" if preview else "Ảnh đã che mặt"
-        self.photo_mode.setText(f"{mode}    ·    Chỉ lưu ảnh đã che mặt    ·    Các mốc có thể trùng khi video ngắn" if row else "")
+        mode = "Ảnh & clip gốc trong RAM" if preview else "Ảnh & clip đã che mặt"
+        self.photo_mode.setText(f"{mode}  ·  Lưu đĩa chỉ giữ bản đã che mặt mã hóa" if row else "")
         for i,w in enumerate(self.photos):
             w.clear()
             if row:
@@ -258,8 +420,16 @@ class Review:
                 else:
                     p = QPixmap()
                     p.loadFromData(b64decode(row["images"][i]),"JPG")
-                w.setPixmap(p.scaled(262,150,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+                w.setPixmap(p.scaled(186,108,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        if self.pages.currentIndex()==2:
+            self.load_clip(row)
+            ok_audit,audit_count,_ = self.vault.audit.verify()
+            self.audit_label.setText(
+                f"Nhật ký kiểm toán: {'hợp lệ' if ok_audit else 'CẢNH BÁO SAI LỆCH'}  ·  {audit_count} bản ghi")
         if row:
+            if self.pages.currentIndex()==2 and row["id"]!=self._last_viewed_case:
+                self.vault.audit.record("case.viewed",row["id"],{"kind":row["kind"]})
+                self._last_viewed_case = row["id"]
             name = "Người dùng báo bỏ sót" if row["kind"]=="MANUAL" else "Tình huống cần xem"
             if fall:
                 name = "Kiểm tra khả năng té ngã"
@@ -268,6 +438,7 @@ class Review:
                 name += " · Thiếu vị trí ở một số ảnh"
             self.context.setText(f"{name}    ·    {pair}    ·    {row['start']:.2f} s")
         else:
+            self._last_viewed_case = None
             self.context.setText("Chưa có tình huống trong danh sách này")
 
     def feedback(self,allow):
@@ -296,7 +467,8 @@ class Review:
     def capture_event(self,event,start):
         images = self.buffer.evidence(event,start)
         preview = self.buffer.preview(event,start)
-        return self.receive(event,images,preview)
+        snapshot = self.buffer.clip_snapshot(start)
+        return self.receive(event,images,preview,clip_snapshot=snapshot)
 
     def _file_hash(self,path):
         with path.open("rb") as file:
@@ -305,7 +477,7 @@ class Review:
     def start_source_hash(self,path):
         self._source_future = (path,self.hash_pool.submit(self._file_hash,path))
 
-    def receive(self,event,images,preview=None):
+    def receive(self,event,images,preview=None,*,clip_snapshot=None):
         if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL","FALL_REVIEW"):
             return
         if self.source is None:
@@ -319,10 +491,17 @@ class Review:
                 self.offer_overflow(event,images)
             return None
         existing = self.vault.read(key)
-        if preview and existing["start"]==event.start and existing["kind"]==event.stage:
+        is_new = existing["start"]==event.start and existing["kind"]==event.stage
+        if preview and is_new:
             self.previews[key] = (existing["expires"],preview)
             if len(self.previews)>32:
                 self.previews.pop(next(iter(self.previews)))
+        if clip_snapshot and is_new:
+            self.clip_previews[key] = (existing["expires"],Buffer.preview_clip(clip_snapshot,event.key))
+            if len(self.clip_previews)>16:
+                self.clip_previews.pop(next(iter(self.clip_previews)))
+            if hasattr(self,"clip_pool"):
+                self.clip_pool.submit(self._build_and_save_clip,key,clip_snapshot,event.key)
         if event.stage=="MANUAL":
             self.buttons.button(2).click()
         self.filter.setCurrentIndex(1 if existing["decision"] else 0)
@@ -333,6 +512,7 @@ class Review:
                 break
         if event.stage in ("RED_CONFIRMED","FALL_REVIEW"):
             self.pause()
+            self._paused_for_review = True
         if event.stage=="FALL_REVIEW" and not existing["decision"]:
             self.notice.setText("Có thể té ngã  ·  Cần xác minh")
         return key

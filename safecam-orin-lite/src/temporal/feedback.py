@@ -52,6 +52,7 @@ def approve(v,key,permission,quality):
                 raise ValueError("Cửa sổ đã được duyệt")
         r.update(approved=time.time(),permission=True,quality=True)
         db.execute("UPDATE cases SET payload=? WHERE id=?",(encode(r),key))
+    v.audit.record("case.approve",key)
 
 
 def revoke(v,key):
@@ -60,6 +61,7 @@ def revoke(v,key):
         row.update(approved=None,permission=False,quality=False,revoked=time.time())
         db.execute("UPDATE cases SET payload=? WHERE id=?",(encode(row),key))
         v.clear_candidates()
+    v.audit.record("case.revoke",key)
 
 
 def approved_rows(records):

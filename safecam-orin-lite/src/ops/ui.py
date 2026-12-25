@@ -124,6 +124,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         cv2.setNumThreads(1)
         self.face_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="YuNet")
         self.hash_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="Hash")
+        self.clip_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="Clip")
         self.setWindowTitle("ChildWatch  ·  Phòng thử nghiệm PC")
         self.resize(1310, 800)
         self.setStyleSheet(STYLE)
@@ -235,7 +236,10 @@ class Window(Review,Metrics,TrainingUI,QWidget):
                            ("video","Hình ảnh video"),("safe","Che mặt khi xem")]:
             check = QCheckBox(title)
             check.setChecked(key!="safe")
-            check.toggled.connect(self.render)
+            if key=="safe":
+                check.toggled.connect(self._on_safe_toggled)
+            else:
+                check.toggled.connect(self.render)
             self.toggles[key] = check
             self.details.addWidget(check)
         self.viewer.addWidget(label("K   Xung lực tay       B   Tiếp xúc kéo dài / vây quanh       •   Cần người xác minh", "muted"))
@@ -278,7 +282,16 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         self.indicator.setStyleSheet(f"color:{hex_color};font-weight:700")
         self.score_bar.setPixmap(_score_bar_pixmap(value,threshold,bgr))
 
+    def _on_safe_toggled(self,checked):
+        if hasattr(self,"vault"):
+            self.vault.audit.record("config.change",detail={"safe_view":bool(checked)})
+        self.render()
+
     def restart_analysis(self):
+        if hasattr(self,"vault"):
+            self.vault.audit.record("config.change",detail={
+                "model_index":self.model_box.currentIndex(),
+                "fall_enabled":self.fall_toggle.isChecked()})
         if self.path:
             self.open_video(self.path)
 
@@ -316,8 +329,11 @@ class Window(Review,Metrics,TrainingUI,QWidget):
 
     def select(self,index):
         self.pause()
+        if index!=2:
+            self.stop_clip()
         self.pages.setCurrentIndex(index)
         if index==2:
+            self._last_viewed_case = None
             self.refresh()
         if index==3:
             self.refresh_training()
@@ -357,6 +373,8 @@ class Window(Review,Metrics,TrainingUI,QWidget):
 
     def open_video(self,path):
         self.pause()
+        self.stop_clip()
+        self._paused_for_review = False
         if self.stream and hasattr(self.stream,"close"):
             self.stream.close()
         self.stream = None
@@ -365,6 +383,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         self.video_info = {}
         self.step_ms.clear()
         self.previews.clear()
+        self.clip_previews.clear()
         for photo in self.photos:
             photo.clear()
         self.missed.setEnabled(False)
@@ -414,6 +433,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
 
     def step(self,warmup=False):
         self.busy = True
+        self._paused_for_review = False
         start = perf_counter()
         try:
             if self.trial_guard is not None:
@@ -434,6 +454,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
                 # Age the previous masks even if this frame is never recorded.
                 self.privacy.recent.append(np.zeros(image.shape[:2],np.uint8))
             self.buffer.add(self.time,self.safe,self.people,preview=image)
+            self.buffer.add_clip(self.time,image,self.people)
             self.count = len(self.people)
             scored = [(s.scores[-1],s.key,s.stage) for s in [*self.monitor.states.values(),*self.events]
                       if s.scores and s.scores[-1] is not None]
@@ -453,7 +474,10 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             self.render()
             self.clock.setText(f"{self.time:.2f} s")
             thresh_pct = round(self.monitor.threshold*100)
-            self.status.setText(f"{self.path.name[:44]}  /  Xanh: Xung lực  ·  Cam/Đỏ: Điểm mô hình  ·  Vạch ngang: Ngưỡng {thresh_pct}%")
+            if self._paused_for_review:
+                self.status.setText("Đã tạm dừng · Có tình huống cần xác minh — Mở mục Xác minh để xem đoạn video hoặc bấm Phát để xem tiếp")
+            else:
+                self.status.setText(f"{self.path.name[:44]}  /  Xanh: Xung lực  ·  Cam/Đỏ: Điểm mô hình  ·  Vạch ngang: Ngưỡng {thresh_pct}%")
             self.totals.setText(f"{self.count} người  ·  {len(self.ranked)} cặp")
             details = [
                 f"#{p.key[0]} ↔ #{p.key[1]}    {p.distance:.2f} thân    {p.trigger or '·'}"
@@ -533,6 +557,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
 
     def closeEvent(self,event):
         self.pause()
+        self.stop_clip()
         self.stop_training()
         if self.stream and hasattr(self.stream,"close"):
             self.stream.close()
@@ -540,11 +565,14 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         self.clear_overflow()
         self.original = None
         self.canvas.clear()
+        self.clip_view.clear()
         self.previews.clear()
+        self.clip_previews.clear()
         for photo in self.photos:
             photo.clear()
         if hasattr(self,"buffer"):
-            self.buffer.local.clear()
+            self.buffer.clear_local()
+        self.clip_pool.shutdown(wait=True,cancel_futures=True)
         self.face_pool.shutdown(wait=True,cancel_futures=True)
         self.hash_pool.shutdown(wait=True,cancel_futures=True)
         super().closeEvent(event)

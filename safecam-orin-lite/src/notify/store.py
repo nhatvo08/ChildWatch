@@ -10,7 +10,14 @@ import time
 
 import numpy as np
 
+from src.ops.audit import AuditLog
 from src.ops.lab import RUN,config
+
+HEX = set("0123456789abcdef")
+
+
+def _valid_key(key):
+    return isinstance(key,str) and len(key)==64 and all(c in HEX for c in key)
 
 
 class Blob(ct.Structure):
@@ -52,7 +59,9 @@ class Vault:
         self.root = root or RUN/"private"
         self.root.mkdir(exist_ok=True,parents=True)
         self.file = self.root/"queue.db"
+        self.clips_dir = self.root/"clips"
         self.ttl = config()["retention_days"]*86400
+        self.audit = AuditLog(self.root)
         self._cache = {}
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY,expires REAL,payload BLOB)")
@@ -81,7 +90,57 @@ class Vault:
                 db.execute("DELETE FROM cases WHERE expires<=?",(cutoff,))
                 for k in expired:
                     self._cache.pop(k,None)
+                    self._remove_clip(k)
                 self.clear_candidates()
+            live = {k for k, in db.execute("SELECT id FROM cases")}
+        if self.clips_dir.is_dir():
+            for path in self.clips_dir.glob("*.clip"):
+                if path.stem not in live:
+                    path.unlink(missing_ok=True)
+        if expired:
+            self.audit.record("case.purge",detail={"count":len(expired)})
+
+    def _clip_path(self,key):
+        if not _valid_key(key):
+            raise ValueError("Mã tình huống không hợp lệ")
+        return self.clips_dir/f"{key}.clip"
+
+    def _remove_clip(self,key):
+        if _valid_key(key):
+            (self.clips_dir/f"{key}.clip").unlink(missing_ok=True)
+
+    def has_clip(self,key):
+        return _valid_key(key) and (self.clips_dir/f"{key}.clip").is_file()
+
+    def save_clip(self,key,clip_data):
+        if not isinstance(clip_data,dict):
+            raise ValueError("Dữ liệu đoạn video không hợp lệ")
+        frames = clip_data.get("frames")
+        fps = clip_data.get("fps")
+        if (not isinstance(fps,(int,float)) or not 1<=fps<=30
+                or not isinstance(frames,list) or not 1<=len(frames)<=60):
+            raise ValueError("Đoạn video không đạt chuẩn lưu trữ")
+        self.read(key)
+        blob = encode({"fps":float(fps),"frames":frames})
+        if len(blob)>1_800_000:
+            raise ValueError("Đoạn video vượt giới hạn dung lượng")
+        self.clips_dir.mkdir(exist_ok=True,parents=True)
+        target = self._clip_path(key)
+        tmp = target.with_suffix(".tmp")
+        try:
+            tmp.write_bytes(blob)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        self.audit.record("clip.saved",key,{"frames":len(frames),"fps":float(fps)})
+        return target
+
+    def read_clip(self,key):
+        self.read(key)
+        path = self._clip_path(key)
+        if not path.is_file():
+            return None
+        return decode(path.read_bytes())
 
     def clear_candidates(self):
         for path in self.root.glob("candidate-*.sealed"):
@@ -128,6 +187,7 @@ class Vault:
             blob = encode(row)
             db.execute("INSERT INTO cases VALUES (?,?,?)",(key,row["expires"],blob))
             self._cache[key] = (blob,_copy_row(row))
+        self.audit.record("case.created",key,{"kind":event.stage,"channel":event.channel})
         return key
 
     def _read(self,db,key):
@@ -151,6 +211,7 @@ class Vault:
 
     def ack(self,key):
         self.change(key,lambda r:r.update(ack=r["ack"] or time.time()))
+        self.audit.record("case.ack",key)
 
     def decide(self,key,decision,note):
         def apply(row):
@@ -159,3 +220,4 @@ class Vault:
                 raise ValueError("Kết quả không hợp lệ hoặc đã xác minh")
             row.update(decision=decision,when=time.time(),note=note.strip()[:400])
         self.change(key,apply)
+        self.audit.record("case.decide",key,{"decision":decision})
