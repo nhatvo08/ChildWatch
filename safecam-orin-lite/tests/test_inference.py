@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 from test_tracking import person
-from src.dyad import Dyad
+from src.perception.dyad import Dyad
 
 
 def series(walk=False):
@@ -15,7 +15,7 @@ def series(walk=False):
 
 class InferenceTests(unittest.TestCase):
     def test_two_windows_and_veto(self):
-        from src.inference import Monitor
+        from src.temporal.inference import Monitor
         for walk,expected in ((True,"PLAY_VETOED"),(False,"RED_CONFIRMED")):
             monitor = Monitor(lambda x:.91)
             for t,d in series(walk):
@@ -28,14 +28,14 @@ class InferenceTests(unittest.TestCase):
             self.assertEqual(results[0].start,0)
 
     def test_single_score_and_missing_observations_never_promote(self):
-        from src.inference import Monitor
+        from src.temporal.inference import Monitor
         monitor = Monitor(lambda x:.91)
         for t,d in series():
             events = monitor.tick(t,[d] if t<1.3 else [])
         self.assertEqual(events[0].stage,"YELLOW_LOG")
 
     def test_privacy_fail_closed_and_buffer(self):
-        from src.privacy import Privacy,Buffer
+        from src.privacy.privacy import Privacy,Buffer
         p = Privacy()
         frame = np.random.default_rng(7).integers(255,size=(384,672,3),dtype=np.uint8)
         p.faces = lambda im: []

@@ -4,8 +4,8 @@ from functools import cache
 import numpy as np
 import torch
 
-from .dyad import body,tensor
-from .train import load_model
+from src.perception.dyad import body,tensor
+from src.temporal.train import load_model
 
 network = cache(load_model)
 
@@ -58,6 +58,17 @@ class Monitor:
         self.states,self.cooldown = {},{}
         self.predict,self.threshold = predict,threshold
 
+    def finish(self):
+        partial = []
+        for state in self.states.values():
+            if state.stage=="YELLOW_WATCH":
+                state.stage = "YELLOW_LOG"
+                state.interrupted = True
+                state.features = None
+                partial.append(state)
+        self.states.clear()
+        return partial
+
     def tick(self,t,ranked):
         current = {d.key:d for d in ranked}
         self.cooldown = {k:v for k,v in self.cooldown.items() if v>t}
@@ -81,7 +92,7 @@ class Monitor:
                 value = self.predict(x)
                 if not np.isfinite(value):
                     raise ValueError("Điểm bất thường")
-                if not s.scores or s.features is None:
+                if value>=self.threshold and s.features is None:
                     s.features = x
             s.scores.append(value)
             s.next_at += .5
@@ -100,6 +111,8 @@ class Monitor:
                 s.stage = "YELLOW_LOG"
             else:
                 s.stage = "NORMAL"
+            if s.interrupted:
+                s.features = None
             done.append(s)
             del self.states[key]
             self.cooldown[key] = t+3

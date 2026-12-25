@@ -3,7 +3,7 @@ import numpy as np
 
 
 def person(x, track=-1, y=150, score=.96):
-    from src.pose import Person
+    from src.perception.pose import Person
     joints = np.full((17, 3), [x, y, .99], dtype=np.float32)
     joints[5:7, 1] -= 40
     return Person(np.array([x-24, y-85, x+24, y+60]), score, joints, track)
@@ -11,7 +11,7 @@ def person(x, track=-1, y=150, score=.96):
 
 class TrackingTests(unittest.TestCase):
     def test_reordered_people_and_occlusion(self):
-        from src.tracking import Tracker
+        from src.perception.tracking import Tracker
         tracker = Tracker()
         a, b = tracker.update(0, [person(80), person(400)])
         self.assertNotEqual(a.track, b.track)
@@ -22,7 +22,7 @@ class TrackingTests(unittest.TestCase):
         self.assertEqual(len(tracker.trails[a.track]), 3)
 
     def test_independent_reset(self):
-        from src.tracking import Tracker
+        from src.perception.tracking import Tracker
         tracker = Tracker()
         tracker.update(1, [person(100)])
         tracker.update(0, [])

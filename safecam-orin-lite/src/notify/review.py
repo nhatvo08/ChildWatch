@@ -6,17 +6,17 @@ from PySide6.QtWidgets import QHBoxLayout,QVBoxLayout,QComboBox,QLineEdit,QListW
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QPixmap
 
-from .dyad import tensor
-from .inference import Observation
-from .store import Vault
-from .feedback import approve,revoke,dataset
+from src.perception.dyad import tensor
+from src.temporal.inference import Observation
+from src.notify.store import Vault
+from src.temporal.feedback import approve,revoke,dataset
 
 CHOICES = {"yes":"Có bạo lực","no":"Không có bạo lực","unsure":"Không chắc"}
 
 
 class Review:
     def setup_review(self,root):
-        from .ui import button,label,panel
+        from src.ops.ui import button,label,panel
         self.vault = Vault(root)
         self.source = None
         self.notice = button("",lambda:self.buttons.button(2).click(),True)
@@ -132,7 +132,8 @@ class Review:
                 w.setPixmap(p.scaled(262,150,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         if row:
             name = "Người dùng báo bỏ sót" if row["kind"]=="MANUAL" else "Tình huống cần xem"
-            self.context.setText(f"{name}    ·    ID tạm {row['pair']}    ·    {row['start']:.2f} s")
+            pair = " ↔ ".join("#"+str(i) for i in row["pair"]) or "Chưa rõ cặp"
+            self.context.setText(f"{name}    ·    {pair}    ·    {row['start']:.2f} s")
         else:
             self.context.setText("Chưa có tình huống trong danh sách này")
 
@@ -153,6 +154,7 @@ class Review:
     def decide(self,value):
         self.vault.decide(self.selected["id"],value,self.note.text())
         self.refresh()
+        self.queue.setCurrentRow(-1)
 
     def receive(self,event,images):
         if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL"):

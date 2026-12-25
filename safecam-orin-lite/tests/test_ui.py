@@ -8,7 +8,7 @@ app = QApplication.instance() or QApplication([])
 
 class InterfaceTests(unittest.TestCase):
     def test_load_pause_step_rewind_and_overlays(self):
-        from src.ui import Window
+        from src.ops.ui import Window
         w = Window()
         try:
             w.show()

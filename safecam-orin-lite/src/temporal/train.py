@@ -4,9 +4,9 @@ import numpy as np
 import torch
 from torch import nn
 
-from .lab import MODELS,RUN
-from .dataset import CORPUS
-from .network import DyadGCNLite
+from src.ops.lab import MODELS,RUN
+from src.temporal.dataset import CORPUS
+from src.temporal.network import DyadGCNLite
 
 BEST = MODELS/"checkpoints/airtlab.pt"
 REPORT = RUN/"metrics.json"

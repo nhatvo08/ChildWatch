@@ -7,10 +7,10 @@ import random
 import cv2
 import numpy as np
 
-from .lab import DATA
-from .pose import Pose, read_video
-from .tracking import Tracker
-from .dyad import Pairs, tensor
+from src.ops.lab import DATA
+from src.perception.pose import Pose, read_video
+from src.perception.tracking import Tracker
+from src.perception.dyad import Pairs, tensor
 
 RAW = DATA / "raw"
 BASE = RAW / "violence-detection-dataset"

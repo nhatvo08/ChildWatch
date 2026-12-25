@@ -4,7 +4,7 @@ import shutil
 import urllib.request
 from pathlib import Path
 
-PRETRAINED = Path(__file__).resolve().parents[1] / "models" / "pretrained"
+PRETRAINED = Path(__file__).resolve().parents[2] / "models" / "pretrained"
 ASSETS = {
     "yolo26s-pose.pt": (
         "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-pose.pt",

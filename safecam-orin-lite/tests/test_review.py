@@ -3,8 +3,8 @@ from pathlib import Path
 import unittest
 import numpy as np
 from PySide6.QtWidgets import QApplication
-from src.inference import Observation
-from src.privacy import Buffer
+from src.temporal.inference import Observation
+from src.privacy.privacy import Buffer
 
 app = QApplication.instance() or QApplication([])
 
@@ -22,7 +22,7 @@ def images():
 
 class ReviewTests(unittest.TestCase):
     def test_protection_dedup_ack_decision_and_expiry(self):
-        from src.store import Vault
+        from src.notify.store import Vault
         with TemporaryDirectory() as tmp:
             v = Vault(Path(tmp))
             key = v.add("demo",event(),images())
@@ -40,7 +40,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(other.rows(),[])
 
     def test_limits_and_no_model_decision(self):
-        from src.store import Vault
+        from src.notify.store import Vault
         with TemporaryDirectory() as tmp:
             v = Vault(Path(tmp))
             self.assertFalse(v.add("demo",event(2,"PLAY_VETOED"),images()))
@@ -50,7 +50,7 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(all(r["decision"] is None for r in v.rows()))
 
     def test_user_flow(self):
-        from src.ui import Window
+        from src.ops.ui import Window
         with TemporaryDirectory() as tmp:
             w = Window(vault_dir=Path(tmp))
             try:

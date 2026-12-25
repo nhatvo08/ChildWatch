@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from .lab import RUN,config
+from src.ops.lab import RUN,config
 
 
 class Blob(ct.Structure):

@@ -6,7 +6,7 @@ import numpy as np
 from ultralytics.engine.results import Boxes
 from ultralytics.trackers.byte_tracker import BYTETracker
 
-from .pose import Person
+from src.perception.pose import Person
 
 
 class Tracker:

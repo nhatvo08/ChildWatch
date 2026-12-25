@@ -4,7 +4,7 @@ import numpy as np
 
 class DatasetTests(unittest.TestCase):
     def test_views_and_similar_candidates_together(self):
-        from src.dataset import partition, digest
+        from src.temporal.dataset import partition, digest
         sig = digest(np.zeros((384,672,3),np.uint8))
         ids = {f"{k}/{i}": [] for k in (0,1) for i in range(12)}
         ids["0/1"] = [sig]
@@ -15,13 +15,13 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(result,partition(ids))
 
     def test_batch_retains_people(self):
-        from src.dataset import BASE,Pose,read_video
+        from src.temporal.dataset import BASE,Pose,read_video
         samples = read_video(BASE / "non-violent/cam1/1.mp4",10)
         images = [next(samples)[1] for _ in range(4)]
         self.assertTrue(all(len(p)>=2 for p in Pose().batch(images)))
 
     def test_locked_blocks_actor_session_scene_and_near_duplicate(self):
-        from src.locked import verify_locked
+        from src.temporal.locked import verify_locked
         rows = [dict(split=name,actors=[name],corridor=name,session=name,source=name,
                      signatures=[(255 << (i*8),255 << (i*8))],group="A",consent=True)
                 for i,name in enumerate(("train","val","test"))]
@@ -33,7 +33,7 @@ class DatasetTests(unittest.TestCase):
             verify_locked([*rows[:2],rows[2] | {"consent":False}])
 
     def test_materialized_corpus(self):
-        from src.dataset import CORPUS
+        from src.temporal.dataset import CORPUS
         import json
         from itertools import combinations
         report = json.loads(CORPUS.with_suffix(".json").read_text("utf8"))

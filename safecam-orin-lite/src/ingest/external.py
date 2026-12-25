@@ -1,7 +1,7 @@
 """Two short BEHAVE excerpts for a separate qualitative smoke test, never training."""
 import cv2
 
-from .lab import DATA
+from src.ops.lab import DATA
 
 # University of Edinburgh markup.txt, 25 Hz. Multi-person frame labels only.
 EXCERPTS = {"WalkTogether": ("1-11200.avi",1,4992,5260),

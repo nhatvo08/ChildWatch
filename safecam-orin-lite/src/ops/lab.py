@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MODELS = ROOT / "models"
 DATA = ROOT / "datasets"
 RUN = ROOT / "runtime"

@@ -1,0 +1,47 @@
+device:
+  device_id: "orin-nano-khuB-01"
+  power_mode_expected: "25W"
+  shadow_mode: true                  # BẮT BUỘC true trong 14 ngày học đầu (TC-11)
+
+cameras:
+  - id: "CAM-STAIR-B2"
+    rtsp_local: "rtsp://127.0.0.1:8554/cam1"
+    fps: 12
+    zone_type: "staircase_torso_scale"   # Hoặc "flat_floor_homography" (<= 12m)
+    exclusion_mask: "configs/zones/cam1_mask.json"
+
+pipeline:
+  pose_engine: "models/trt/pose_672x384_fp16.engine"
+  input_size: [672, 384]             # 16:9 không viền đen
+  max_batch_size: 3                  # Khóa đúng theo kết quả Gate 1 (trtexec)
+  top_k_pairs: 8                     # S_prio ưu tiên trên CPU
+  dyadgcn_engine: "models/trt/dyadgcn_lite_fp16.engine"
+  window_sec: 3.2                    # Chuẩn hóa theo thời gian thực
+  stride_sec: 0.5
+  channels:
+    kinetic_K: true
+    bullying_B: true
+    fall_rule_F: false               # Opt-in
+    weapon_W: false                  # LUÔN false trên Orin Nano 8GB
+  tier2b_video_enabled: false        # Tắt ở bản Lite; chỉ bật sau Ablation
+  co_walking_veto:
+    enabled: true
+    post_observe_sec: 1.5
+    cosine_similarity_min: 0.70
+
+privacy:
+  audio_enabled: false               # Tắt mặc định theo Luật 91/2025/QH15
+  face_blur_method: "YUNET_MIT_UNION_POSE_HEAD"
+  yunet_onnx: "models/onnx/yunet_mit.onnx"
+  yunet_conf_min: 0.15
+  pose_head_expand_ratio: 0.35
+  keyframes_per_event: 3             # Trước / Đỉnh / Sau
+  async_mp4_enabled: false           # Tắt mặc định (Orin Nano không có NVENC)
+  auto_purge_days: 30
+
+ops:
+  heartbeat_interval_sec: 30
+  tamper_check_interval_sec: 10
+  yellow_daily_cap: 15
+  ack_deadline_sec: 60
+  offline_queue_db: "/var/lib/safecam/queue_aes256.db"

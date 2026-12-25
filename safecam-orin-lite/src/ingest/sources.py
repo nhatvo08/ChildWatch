@@ -6,7 +6,7 @@ import re
 from time import sleep
 from urllib.request import urlopen
 
-from .lab import DATA
+from src.ops.lab import DATA
 
 REPO = "airtlab/A-Dataset-for-Automatic-Violence-Detection-in-Videos"
 REV = "1f7747e104301ccaa82ef5a2f6804b51ced1c398"

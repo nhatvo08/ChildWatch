@@ -1,6 +1,6 @@
 import unittest
 import torch
-from src.lab import device_info, config
+from src.ops.lab import device_info, config
 
 
 class LabTest(unittest.TestCase):

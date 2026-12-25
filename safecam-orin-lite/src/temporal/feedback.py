@@ -7,9 +7,9 @@ import time
 import numpy as np
 import torch
 
-from .dataset import BASE,RAW,CORPUS
-from .store import Vault,decode,encode,protect
-from .train import load_model,augment
+from src.temporal.dataset import BASE,RAW,CORPUS
+from src.notify.store import Vault,decode,encode,protect
+from src.temporal.train import load_model,augment
 
 INDEX = CORPUS.parent/"excluded.txt"
 
@@ -40,7 +40,7 @@ def approve(v,key,permission,quality):
     if permission is not True or quality is not True:
         raise ValueError("Cần duyệt quyền sử dụng và chất lượng")
     if not INDEX.is_file():
-        raise ValueError("Cần chạy src.feedback index trước khi duyệt")
+        raise ValueError("Cần chạy src.temporal.feedback index trước khi duyệt")
     with v.transaction() as db:
         r = v._read(db,key)
         sample(r)
@@ -111,4 +111,4 @@ if __name__ == "__main__":
     elif sys.argv[1:]==["candidate"]:
         candidate(Vault())
     else:
-        raise SystemExit("python -m src.feedback [index|candidate]")
+        raise SystemExit("python -m src.temporal.feedback [index|candidate]")

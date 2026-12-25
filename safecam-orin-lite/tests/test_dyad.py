@@ -5,7 +5,7 @@ from test_tracking import person
 
 class DyadTests(unittest.TestCase):
     def test_contact_duration_and_reset(self):
-        from src.dyad import Pairs
+        from src.perception.dyad import Pairs
         pairs = Pairs()
         for i in range(31):
             ab = pairs.step(i/10,[person(115, 3), person(100, 2)])[0]
@@ -14,7 +14,7 @@ class DyadTests(unittest.TestCase):
         self.assertFalse(pairs.step(1,[person(100,2),person(110,3)])[0].trigger)
 
     def test_surround_and_queue_bounds(self):
-        from src.dyad import Pairs
+        from src.perception.dyad import Pairs
         people = [person(200,1), person(135,2), person(230,3,205), person(230,4,95)]
         p = Pairs()
         for i in range(32):
@@ -23,7 +23,7 @@ class DyadTests(unittest.TestCase):
         self.assertEqual(len(p.step(3.2,[person(i*24+42,i) for i in range(12)])),8)
 
     def test_wrist_direction_and_window(self):
-        from src.dyad import Pairs, tensor
+        from src.perception.dyad import Pairs, tensor
         p = Pairs()
         a, b = person(100, 4), person(170, 8)
         for i in range(32):

@@ -6,8 +6,8 @@ from test_review import event,images
 
 class FeedbackTests(unittest.TestCase):
     def test_explicit_review_dedup_revoke_and_expire(self):
-        from src.feedback import approve,revoke,dataset
-        from src.store import Vault
+        from src.temporal.feedback import approve,revoke,dataset
+        from src.notify.store import Vault
         with TemporaryDirectory() as temp:
             v = Vault(Path(temp))
             key = v.add("local",event(),images())
@@ -35,8 +35,8 @@ class FeedbackTests(unittest.TestCase):
             self.assertEqual(len(dataset(v)[2]),0)
 
     def test_uncertain_and_missing_features(self):
-        from src.feedback import approve
-        from src.store import Vault
+        from src.temporal.feedback import approve
+        from src.notify.store import Vault
         with TemporaryDirectory() as temp:
             v = Vault(Path(temp))
             for d in ("unsure","no"):
@@ -49,9 +49,9 @@ class FeedbackTests(unittest.TestCase):
                     approve(v,key,True,True)
 
     def test_candidate_isolated_and_removed(self):
-        from src.feedback import approve,candidate,revoke
-        from src.store import Vault
-        from src.train import BEST
+        from src.temporal.feedback import approve,candidate,revoke
+        from src.notify.store import Vault
+        from src.temporal.train import BEST
         with TemporaryDirectory() as tmp:
             v = Vault(Path(tmp))
             original = BEST.stat().st_mtime_ns
@@ -68,7 +68,7 @@ class FeedbackTests(unittest.TestCase):
             self.assertFalse(path.exists())
 
     def test_gate(self):
-        from src.feedback import eligible
+        from src.temporal.feedback import eligible
         baseline = dict(recall=.92,fp=3)
         args = (baseline,baseline,7,True)
         self.assertTrue(eligible(*args))

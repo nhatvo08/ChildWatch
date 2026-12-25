@@ -1,5 +1,6 @@
 """Offline PC viewer. All track IDs are local to the current video."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from functools import cache
 from pathlib import Path
@@ -12,14 +13,14 @@ from PySide6.QtGui import QFontDatabase, QImage, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from .lab import DATA, config
-from .review import Review
-from .train import REPORT
-from .inference import Monitor
-from .privacy import Privacy,Buffer
-from .pose import Pose, read_video
-from .tracking import Tracker
-from .dyad import Pairs
+from src.ops.lab import DATA, config
+from src.notify.review import Review
+from src.temporal.train import REPORT
+from src.temporal.inference import Monitor
+from src.privacy.privacy import Privacy,Buffer
+from src.perception.pose import Pose, read_video
+from src.perception.tracking import Tracker
+from src.perception.dyad import Pairs
 
 SAMPLE = DATA / "raw/violence-detection-dataset/non-violent/cam1/1.mp4"
 STYLE = """
@@ -39,7 +40,10 @@ QPushButton,QComboBox {background:#e5efeb;font-weight:600;border:none;border-rad
 QPushButton:hover {background:#cde5dc}
 QPushButton#primary {background:#116757;color:white}
 QPushButton#primary:hover {background:#0a5344}
-QPushButton:disabled {color:#8daba1}
+QPushButton:disabled, QPushButton#primary:disabled {color:#798b87;background:#eef2ef}
+QListWidget,QLineEdit {background:white;border:1px solid #dee7e4;border-radius:10px;padding:5px}
+QListWidget::item {height:32px;padding-left:8px}
+QListWidget::item:selected {background:#d6f0e6;color:#145549;border-radius:6px}
 #card #canvas {background:#112c33;color:#aff1da;font-size:18px;border-radius:10px}
 QCheckBox {spacing:5px}
 QCheckBox::indicator:checked {background:#18765e;border:3px solid #b7e6d6;border-radius:4px}
@@ -91,6 +95,8 @@ class Window(Review,QWidget):
         if "Segoe UI" not in QFontDatabase.families():
             for name in ("segoeui", "segoeuib", "seguisym"):
                 QFontDatabase.addApplicationFont(f"C:/Windows/Fonts/{name}.ttf")
+        cv2.setNumThreads(1)
+        self.face_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="YuNet")
         self.setWindowTitle("ChildWatch  ·  Phòng thử nghiệm PC")
         self.resize(1310, 800)
         self.setStyleSheet(STYLE)
@@ -270,6 +276,11 @@ class Window(Review,QWidget):
         self.safe = np.zeros((384,672,3),np.uint8)
         self.signal = deque(maxlen=120)
         self.path, self.stream = path, read_video(path,self.fps)
+        self.canvas.clear()
+        self.trace.clear()
+        self.count,self.time = 0,0
+        self.totals.setText("0 người  ·  0 cặp")
+        self.pair_info.setText("Đang chờ dữ liệu")
         self.status.setText("Đang nạp video và mô hình…")
         self.controls(False)
         self.busy = True
@@ -280,8 +291,9 @@ class Window(Review,QWidget):
         start = perf_counter()
         try:
             self.time, image = next(self.stream)
+            pending = self.face_pool.submit(self.privacy.faces,image)
             boxes = detector()(image)
-            self.safe = self.privacy.apply(image,boxes)
+            self.safe = self.privacy.apply(image,boxes,pending)
             self.buffer.add(self.time,self.safe)
             self.people = self.tracker.update(self.time,boxes)
             self.count = len(self.people)
@@ -311,11 +323,16 @@ class Window(Review,QWidget):
             if self.playing:
                 period = 1000/self.fps/[.5,1,2][self.speed.currentIndex()]
                 self.timer.start(max(1,round(period-ms)))
+        except StopIteration:
+            self.pause()
+            self.controls(False)
+            self.status.setText("Đã phát hết video")
+            for event in self.monitor.finish():
+                self.receive(event,self.buffer.three(event.start))
         except Exception as error:
             self.pause()
             self.controls(False)
-            self.status.setText("Đã phát hết video" if isinstance(error,StopIteration)
-                                else f"Không thể phân tích · {str(error)[:100]}")
+            self.status.setText(f"Không thể phân tích · {str(error)[:100]}")
         finally:
             self.busy = False
 
@@ -361,4 +378,5 @@ class Window(Review,QWidget):
         self.pause()
         if self.stream:
             self.stream.close()
+        self.face_pool.shutdown(wait=True,cancel_futures=True)
         super().closeEvent(event)
