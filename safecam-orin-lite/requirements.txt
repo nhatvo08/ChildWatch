@@ -1,0 +1,14 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.9.1+cu128
+torchvision==0.24.1+cu128
+numpy==2.2.6
+ultralytics==8.4.255
+opencv-python==4.12.0.88
+lap==0.5.12
+PySide6-Essentials==6.9.3
+onnx==1.19.1
+onnxruntime==1.23.2
+onnxslim==0.1.71
+onnxsim==0.4.36
+cryptography>=46,<49
+pyyaml==6.0.3

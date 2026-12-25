@@ -1,0 +1,16 @@
+.venv/
+.superpowers/
+__pycache__/
+.pytest_cache/
+*.pyc
+safecam-orin-lite/runtime/
+safecam-orin-lite/models/
+safecam-orin-lite/datasets/
+safecam-orin-lite/runs/
+*.mp4
+*.avi
+*.pt
+*.onnx
+*.engine
+*.db*
+.env
