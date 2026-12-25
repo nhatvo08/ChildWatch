@@ -1,0 +1,292 @@
+"""Offline PC viewer. All track IDs are local to the current video."""
+from collections import deque
+from functools import cache
+from pathlib import Path
+from time import perf_counter
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QFontDatabase, QImage, QPixmap
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+
+from .lab import DATA, config
+from .pose import Pose, read_video
+from .tracking import Tracker
+from .dyad import Pairs
+
+SAMPLE = DATA / "raw/violence-detection-dataset/non-violent/cam1/1.mp4"
+STYLE = """
+QWidget {font: 14px "Segoe UI"; color:#203f40; background:#f3f6f4}
+QFrame#rail {background:#132f37}
+#rail QLabel {background:transparent;color:#afd0c8}
+#rail #brand {font-size:23px;font-weight:700;color:white}
+#rail QPushButton {text-align:left;background:transparent;color:#d7e8e4;padding:12px}
+#rail QPushButton:checked,#rail QPushButton:hover {background:#27534f;color:#87edd0}
+#card {background:white;border-radius:16px}
+#card QLabel, QCheckBox {background:transparent}
+#title {font-size:26px;font-weight:700}
+#label {color:#10745e;font-weight:700;letter-spacing:1px;font-size:12px}
+#metric {font-size:19px;font-weight:600}
+#muted {color:#55706c}
+QPushButton,QComboBox {background:#e5efeb;font-weight:600;border:none;border-radius:8px;padding:9px 13px}
+QPushButton:hover {background:#cde5dc}
+QPushButton#primary {background:#116757;color:white}
+QPushButton#primary:hover {background:#0a5344}
+QPushButton:disabled {color:#8daba1}
+#card #canvas {background:#112c33;color:#aff1da;font-size:18px;border-radius:10px}
+QCheckBox {spacing:5px}
+QCheckBox::indicator:checked {background:#18765e;border:3px solid #b7e6d6;border-radius:4px}
+QCheckBox::indicator:unchecked {border:1px solid #9dbcb3;border-radius:4px;background:white}
+"""
+BONES = [(0,5),(0,6),(5,6),(5,7),(7,9),(6,8),(8,10),(5,11),(6,12),
+         (11,12),(11,13),(13,15),(12,14),(14,16)]
+
+
+def label(text, kind=""):
+    w = QLabel(text)
+    w.setObjectName(kind)
+    w.setTextFormat(Qt.PlainText)
+    return w
+
+
+def button(text, action, primary=False):
+    w = QPushButton(text)
+    w.setCursor(Qt.PointingHandCursor)
+    w.clicked.connect(lambda checked=False: action())
+    if primary:
+        w.setObjectName("primary")
+    return w
+
+
+def panel(layout, name="card", pad=18):
+    w = QFrame()
+    w.setObjectName(name)
+    box = layout(w)
+    box.setContentsMargins(pad, pad, pad, pad)
+    box.setSpacing(14)
+    return w, box
+
+
+def pixmap(frame):
+    img = np.ascontiguousarray(frame)
+    h,w = img.shape[:2]
+    return QPixmap.fromImage(QImage(img.data, w, h, w*3, QImage.Format_BGR888).copy())
+
+
+@cache
+def detector():
+    return Pose()
+
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        if "Segoe UI" not in QFontDatabase.families():
+            for name in ("segoeui", "segoeuib", "seguisym"):
+                QFontDatabase.addApplicationFont(f"C:/Windows/Fonts/{name}.ttf")
+        self.setWindowTitle("ChildWatch  ·  Phòng thử nghiệm PC")
+        self.resize(1310, 800)
+        self.setStyleSheet(STYLE)
+        self.fps = config()["fps"]
+        self.path = self.stream = None
+        self.playing = self.busy = False
+        self.time, self.count = 0., 0
+        self.timer = QTimer(self, singleShot=True)
+        self.timer.timeout.connect(self.step)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0,0,0,0)
+        rail, self.nav = panel(QVBoxLayout,"rail")
+        rail.setFixedWidth(218)
+        self.nav.addWidget(label("◉  ChildWatch", "brand"))
+        self.nav.addSpacing(24)
+        self.nav.addWidget(label("THỬ NGHIỆM  /  PC", "label"))
+        self.buttons = QButtonGroup(self)
+        self.pages = QStackedWidget()
+        self.pages.setContentsMargins(18,15,24,18)
+        outer.addWidget(rail)
+        outer.addWidget(self.pages,1)
+        self.viewer = self.page("Phân tích video")
+        heading = QHBoxLayout()
+        heading.addWidget(label("Phân tích video","title"))
+        heading.addStretch()
+        heading.addWidget(button("Dùng video mẫu",lambda:self.open_video(SAMPLE)))
+        heading.addWidget(button("+  Mở video", self.browse, True))
+        self.viewer.addLayout(heading)
+        self.status = label("Chọn video trên máy để bắt đầu.","muted")
+        self.viewer.addWidget(self.status)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        self.viewer.addLayout(body,1)
+        video, stack = panel(QVBoxLayout)
+        body.addWidget(video,1)
+        self.canvas = label("◎\n\nChờ video  ·  672 × 384","canvas")
+        self.canvas.setMinimumSize(565,320)
+        self.canvas.setAlignment(Qt.AlignCenter)
+        self.canvas.setSizePolicy(self.canvas.sizePolicy().Policy.Ignored,
+                                  self.canvas.sizePolicy().Policy.Ignored)
+        stack.addWidget(self.canvas,1)
+        self.trace = label("")
+        self.trace.setFixedHeight(44)
+        self.trace.setScaledContents(True)
+        stack.addWidget(self.trace)
+        control = QHBoxLayout()
+        self.play = button("Phát", self.toggle, True)
+        self.rewind = button("Về đầu",lambda:self.open_video(self.path))
+        self.advance = button("Tiến 1 khung",self.step)
+        self.speed = QComboBox()
+        self.speed.addItems(["0.5×","1×","2×"])
+        self.speed.setCurrentIndex(1)
+        self.clock = label("0.00 s","muted")
+        for b in (self.play,self.rewind,self.advance,self.speed,self.clock):
+            control.addWidget(b)
+        stack.addLayout(control)
+        side, self.details = panel(QVBoxLayout)
+        side.setFixedWidth(265)
+        body.addWidget(side)
+        self.details.addWidget(label("THEO DÕI  /  TỨC THỜI","label"))
+        self.totals = label("0 người  ·  0 cặp","metric")
+        self.details.addWidget(self.totals)
+        self.performance = label("Chưa có phép đo","muted")
+        self.details.addWidget(self.performance)
+        self.details.addWidget(label("CẶP ƯU TIÊN  /  K · B","label"))
+        self.pair_info = label("Đang chờ dữ liệu")
+        self.details.addWidget(self.pair_info)
+        self.details.addStretch()
+        self.details.addWidget(label("LỚP HIỂN THỊ","label"))
+        self.toggles = {}
+        for key, title in [("bone","Khung xương"),("track","ID tạm thời"),
+                           ("trail","Quỹ đạo"),("box","Khung người"),("pair","Liên kết cặp")]:
+            check = QCheckBox(title)
+            check.setChecked(True)
+            check.toggled.connect(self.render)
+            self.toggles[key] = check
+            self.details.addWidget(check)
+        self.viewer.addWidget(label("K   Xung lực tay       B   Tiếp xúc kéo dài / vây quanh       •   Cần người xác minh", "muted"))
+        self.nav.addStretch()
+        self.nav.addWidget(label("●   Chế độ quan sát\n     Chỉ lưu trên máy"))
+        self.buttons.button(0).click()
+        self.controls(False)
+
+    def page(self, name):
+        page = QWidget()
+        index = self.pages.addWidget(page)
+        btn = button(name, lambda:self.select(index))
+        btn.setCheckable(True)
+        self.buttons.addButton(btn,index)
+        self.nav.insertWidget(index+3,btn)
+        layout = QVBoxLayout(page)
+        layout.setSpacing(14)
+        return layout
+
+    def select(self,index):
+        self.pause()
+        self.pages.setCurrentIndex(index)
+
+    def browse(self):
+        self.pause()
+        path,_ = QFileDialog.getOpenFileName(self,"Mở video","","Video (*.mp4 *.avi *.mov *.mkv)")
+        if path:
+            self.open_video(Path(path))
+
+    def pause(self):
+        self.timer.stop()
+        self.playing = False
+        self.play.setText("Phát")
+
+    def toggle(self):
+        if self.playing:
+            self.pause()
+        else:
+            self.playing = True
+            self.play.setText("Tạm dừng")
+            self.timer.start(0)
+
+    def controls(self, ready):
+        for b in (self.play,self.advance):
+            b.setEnabled(ready)
+        self.rewind.setEnabled(bool(self.path))
+
+    def open_video(self,path):
+        self.pause()
+        if self.stream:
+            self.stream.close()
+        self.tracker, self.pairs = Tracker(self.fps), Pairs()
+        self.people, self.ranked = [], []
+        self.signal = deque(maxlen=120)
+        self.path, self.stream = path, read_video(path,self.fps)
+        self.status.setText("Đang nạp video và mô hình…")
+        self.controls(False)
+        self.busy = True
+        self.step()
+
+    def step(self):
+        self.busy = True
+        start = perf_counter()
+        try:
+            self.time, image = next(self.stream)
+            self.people = self.tracker.update(self.time,detector()(image))
+            self.count = len(self.people)
+            self.ranked = self.pairs.step(self.time,self.people)
+            self.signal.append(max((p.impulse for p in self.ranked),default=0))
+            self.render()
+            self.clock.setText(f"{self.time:.2f} s")
+            self.status.setText(f"{self.path.name[:52]}    /    {self.fps} fps    /    Biểu đồ xung lực tay")
+            self.totals.setText(f"{self.count} người  ·  {len(self.ranked)} cặp")
+            self.pair_info.setText("\n".join(
+                f"#{p.key[0]} ↔ #{p.key[1]}    {p.distance:.2f} thân    {p.trigger or '·'}"
+                for p in self.ranked) or "Chưa có cặp phù hợp")
+            ms = (perf_counter()-start)*1000
+            self.performance.setText(f"{ms:.1f} ms / khung")
+            self.controls(True)
+            if self.playing:
+                period = 1000/self.fps/[.5,1,2][self.speed.currentIndex()]
+                self.timer.start(max(1,round(period-ms)))
+        except Exception as error:
+            self.pause()
+            self.controls(False)
+            self.status.setText("Đã phát hết video" if isinstance(error,StopIteration)
+                                else f"Không thể phân tích · {str(error)[:100]}")
+        finally:
+            self.busy = False
+
+    def render(self):
+        if not self.stream:
+            return
+        img = np.full((384,672,3),(51,44,17),np.uint8)
+        show = {k:w.isChecked() for k,w in self.toggles.items()}
+        centers = {}
+        for p in self.people:
+            color = [(156,234,84),(88,190,255),(245,173,148)][p.track%3]
+            a,b,c,d = p.box.astype(int)
+            centers[p.track] = ((a+c)//2,(b+d)//2)
+            if show["box"]:
+                cv2.rectangle(img,(a,b),(c,d),color,1)
+            if show["track"]:
+                cv2.putText(img,f"#{p.track}",(a,max(b-6,16)),0,.55,color,2,cv2.LINE_AA)
+            if show["trail"]:
+                xy = np.int32([(x,y) for _,x,y in self.tracker.trails[p.track]])
+                cv2.polylines(img,[xy],False,color,1,cv2.LINE_AA)
+            if show["bone"]:
+                xy = p.joints[:,:2].astype(int)
+                for i,j in BONES:
+                    if min(p.joints[[i,j],2]) >= .25:
+                        cv2.line(img,tuple(xy[i]),tuple(xy[j]),color,2,cv2.LINE_AA)
+                for point in xy[p.joints[:,2] >= .25]:
+                    cv2.circle(img,tuple(point),3,(244,245,245),-1,cv2.LINE_AA)
+        if show["pair"]:
+            for p in self.ranked:
+                a,b = (centers[i] for i in p.key)
+                cv2.line(img,a,b,(40,151,255) if p.trigger else (159,151,97),2,cv2.LINE_AA)
+        self.canvas.setPixmap(pixmap(img).scaled(self.canvas.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        chart = np.full((44,600,3),(245,248,245),np.uint8)
+        for i,x in enumerate(self.signal):
+            cv2.line(chart,(5*i,43),(5*i,int(42-min(x,8)*5)),(95,128,23),3)
+        self.trace.setPixmap(pixmap(chart))
+
+    def closeEvent(self,event):
+        self.pause()
+        if self.stream:
+            self.stream.close()
+        super().closeEvent(event)
