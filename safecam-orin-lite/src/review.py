@@ -2,13 +2,14 @@
 from base64 import b64decode
 from datetime import datetime
 import hashlib
-from PySide6.QtWidgets import QHBoxLayout,QVBoxLayout,QComboBox,QLineEdit,QListWidget
+from PySide6.QtWidgets import QHBoxLayout,QVBoxLayout,QComboBox,QLineEdit,QListWidget,QCheckBox
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QPixmap
 
 from .dyad import tensor
 from .inference import Observation
 from .store import Vault
+from .feedback import approve,revoke,dataset
 
 CHOICES = {"yes":"Có bạo lực","no":"Không có bạo lực","unsure":"Không chắc"}
 
@@ -68,6 +69,16 @@ class Review:
             self.choices[k] = button(text,lambda v=k:self.decide(v))
             actions.addWidget(self.choices[k])
         self.review_body.addLayout(actions)
+        consent = QHBoxLayout()
+        self.permission = QCheckBox("Có quyền dùng để train")
+        self.quality_check = QCheckBox("Đúng cặp và nhãn")
+        self.accept = button("Duyệt mẫu",lambda:self.feedback(True),True)
+        self.withdraw = button("Thu hồi",lambda:self.feedback(False))
+        for w in (self.permission,self.quality_check,self.accept,self.withdraw):
+            consent.addWidget(w)
+        self.review_body.addLayout(consent)
+        self.version = label("","muted")
+        self.review_body.addWidget(self.version)
         self.filter.currentIndexChanged.connect(self.refresh)
         self.queue.currentRowChanged.connect(self.show_case)
         self.sweep = QTimer(self)
@@ -100,6 +111,14 @@ class Review:
     def show_case(self,index):
         row = self.records[index] if index>=0 else None
         self.selected = row
+        version,_,y = dataset(self.vault)
+        self.version.setText(f"Tập phản hồi    {version}     /     Có   {sum(y)}    ·    Không   {len(y)-sum(y)}    /    Chưa tự học")
+        can_train = bool(row and row["decision"] in ("yes","no") and row["features"] and not row.get("approved"))
+        for box in (self.permission,self.quality_check):
+            box.setChecked(False)
+            box.setEnabled(can_train)
+        self.accept.setEnabled(can_train)
+        self.withdraw.setEnabled(bool(row and row.get("approved")))
         editable = bool(row and not row["decision"])
         for b in (self.acknowledge,*self.choices.values(),self.note):
             b.setEnabled(editable)
@@ -117,9 +136,19 @@ class Review:
         else:
             self.context.setText("Chưa có tình huống trong danh sách này")
 
+    def feedback(self,allow):
+        try:
+            if allow:
+                approve(self.vault,self.selected["id"],self.permission.isChecked(),self.quality_check.isChecked())
+            else:
+                revoke(self.vault,self.selected["id"])
+            self.refresh()
+        except ValueError as exc:
+            self.version.setText(str(exc))
+
     def ack(self):
         self.vault.ack(self.selected["id"])
-        self.refresh()
+        self.acknowledge.setEnabled(False)
 
     def decide(self,value):
         self.vault.decide(self.selected["id"],value,self.note.text())

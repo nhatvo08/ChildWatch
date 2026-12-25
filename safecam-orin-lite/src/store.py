@@ -58,7 +58,13 @@ class Vault:
 
     def purge(self,now=None):
         with self.transaction() as db:
-            db.execute("DELETE FROM cases WHERE expires<=?",(time.time() if now is None else now,))
+            changed = db.execute("DELETE FROM cases WHERE expires<=?",(time.time() if now is None else now,))
+            if changed.rowcount:
+                self.clear_candidates()
+
+    def clear_candidates(self):
+        for path in self.root.glob("candidate-*.sealed"):
+            path.unlink(missing_ok=True)
 
     def rows(self):
         self.purge()
