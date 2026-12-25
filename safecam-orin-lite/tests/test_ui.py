@@ -35,5 +35,8 @@ class InterfaceTests(unittest.TestCase):
             w.play.click()
             self.assertFalse(w.playing)
             self.assertFalse(w.grab().isNull())
+            w.buttons.button(1).click()
+            self.assertIn("Recall",w.quality.text())
+            self.assertFalse(w.chart.pixmap().isNull())
         finally:
             w.close()

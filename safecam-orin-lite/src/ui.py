@@ -1,4 +1,5 @@
 """Offline PC viewer. All track IDs are local to the current video."""
+import json
 from collections import deque
 from functools import cache
 from pathlib import Path
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .lab import DATA, config
+from .train import REPORT
 from .pose import Pose, read_video
 from .tracking import Tracker
 from .dyad import Pairs
@@ -164,10 +166,49 @@ class Window(QWidget):
             self.toggles[key] = check
             self.details.addWidget(check)
         self.viewer.addWidget(label("K   Xung lực tay       B   Tiếp xúc kéo dài / vây quanh       •   Cần người xác minh", "muted"))
+        self.training = self.page("Huấn luyện")
+        self.training.addWidget(label("Kết quả huấn luyện","title"))
+        self.training.addWidget(label("AIRTLab   /   Nghiên cứu trên PC   /   Chưa có tập kiểm thử độc lập theo người", "muted"))
+        results, summary = panel(QVBoxLayout)
+        self.training.addWidget(results,1)
+        self.quality = label("Chưa có kết quả","metric")
+        self.quality.setWordWrap(True)
+        summary.addWidget(self.quality)
+        self.chart = label("")
+        self.chart.setScaledContents(True)
+        self.chart.setFixedHeight(180)
+        summary.addWidget(self.chart)
+        summary.addWidget(label("Xanh   F1 trên tập chọn mô hình       •       Cam   Hàm mất mát khi train (chuẩn hóa theo đỉnh)", "muted"))
+        self.confusion = label("")
+        summary.addWidget(self.confusion)
+        summary.addWidget(button("Đọc lại báo cáo",self.reload_metrics))
+        self.reload_metrics()
         self.nav.addStretch()
         self.nav.addWidget(label("●   Chế độ quan sát\n     Chỉ lưu trên máy"))
         self.buttons.button(0).click()
         self.controls(False)
+
+    def reload_metrics(self):
+        if not REPORT.exists():
+            return
+        stats = json.loads(REPORT.read_text("utf8"))
+        test = stats["test"]["scene"]
+        history = stats["history"]
+        self.quality.setText(
+            f"DyadGCN-Lite    /    {stats['parameters']:,} tham số    /    Chọn vòng {stats['best_epoch']} trên {len(history)}\n\n"
+            f"Theo cảnh    ·    F1 {test['f1']:.1%}     Precision {test['precision']:.1%}     Recall {test['recall']:.1%}")
+        self.confusion.setText(
+            f"Dương đúng   {test['tp']}       Âm đúng   {test['tn']}       Báo nhầm   {test['fp']}       Bỏ sót   {test['fn']}\n\n"
+            "Điểm trung bình theo cảnh ở ngưỡng 0,5. Kết quả chưa đo toàn bộ quy trình cảnh báo.")
+        chart = np.full((180,700,3),(247,249,246),np.uint8)
+        for y in range(10,171,40):
+            cv2.line(chart,(0,y),(700,y),(228,233,224))
+        for key,color in (("loss",(37,140,221)),("val_f1",(103,114,16))):
+            peak = max(r["loss"] for r in history) if key=="loss" else 1
+            xy = np.int32([(8+i*684/max(1,len(history)-1),170-r[key]*160/peak)
+                           for i,r in enumerate(history)])
+            cv2.polylines(chart,[xy],False,color,3,cv2.LINE_AA)
+        self.chart.setPixmap(pixmap(chart))
 
     def page(self, name):
         page = QWidget()
