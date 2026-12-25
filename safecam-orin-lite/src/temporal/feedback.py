@@ -55,15 +55,22 @@ def approve(v,key,permission,quality):
 
 
 def revoke(v,key):
-    v.change(key,lambda r:r.update(approved=None,permission=False,quality=False,revoked=time.time()))
-    v.clear_candidates()
+    with v.transaction() as db:
+        row = v._read(db,key)
+        row.update(approved=None,permission=False,quality=False,revoked=time.time())
+        db.execute("UPDATE cases SET payload=? WHERE id=?",(encode(row),key))
+        v.clear_candidates()
+
+
+def approved_rows(records):
+    rows = [r for r in records if r.get("approved") and r.get("permission") and r.get("quality")]
+    identity = sorted(r["id"]+r["decision"]+str(r["approved"]) for r in rows)
+    return hashlib.sha256("".join(identity).encode()).hexdigest()[:16],rows
 
 
 def dataset(v):
-    rows = [r for r in v.rows() if r.get("approved") and r.get("permission") and r.get("quality")]
+    version,rows = approved_rows(v.rows())
     data = [sample(r) for r in rows]
-    identity = sorted(r["id"]+r["decision"]+str(r["approved"]) for r in rows)
-    version = hashlib.sha256("".join(identity).encode()).hexdigest()[:16]
     x = np.stack([f for f,_ in data]) if data else np.empty((0,7,48,17,2),np.float32)
     return version,x,np.asarray([y for _,y in data],dtype=np.int64)
 
@@ -95,12 +102,22 @@ def candidate(v):
         loss = torch.nn.functional.cross_entropy(model(augment(x[batch])),y[batch])
         loss.backward()
         optim.step()
-    if dataset(v)[0]!=version:
-        raise ValueError("Tập phản hồi đã thay đổi")
     stream = BytesIO()
     torch.save(model.head.state_dict(),stream)
+    encrypted = protect(stream.getvalue())
     path = v.root / ("candidate-"+version+".sealed")
-    path.write_bytes(protect(stream.getvalue()))
+    # Serialize publication with revoke/purge across the CLI and the UI.
+    with v.transaction() as db:
+        records = db.execute("SELECT payload FROM cases WHERE expires>?",(time.time(),))
+        current,_ = approved_rows(decode(p) for p, in records)
+        if current!=version:
+            raise ValueError("Tập phản hồi đã thay đổi")
+        staging = path.with_suffix(".partial")
+        try:
+            staging.write_bytes(encrypted)
+            staging.replace(path)
+        finally:
+            staging.unlink(missing_ok=True)
     print("Ứng viên cục bộ chưa triển khai",version,n)
     return path
 

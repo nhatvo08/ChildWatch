@@ -51,6 +51,7 @@ class Observation:
     next_at: float = 1.
     last: float = 0.
     interrupted: bool = False
+    missing_pair: bool = False
 
 
 class Monitor:

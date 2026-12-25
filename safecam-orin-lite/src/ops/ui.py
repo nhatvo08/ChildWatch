@@ -294,8 +294,8 @@ class Window(Review,QWidget):
             pending = self.face_pool.submit(self.privacy.faces,image)
             boxes = detector()(image)
             self.safe = self.privacy.apply(image,boxes,pending)
-            self.buffer.add(self.time,self.safe)
             self.people = self.tracker.update(self.time,boxes)
+            self.buffer.add(self.time,self.safe,self.people)
             self.count = len(self.people)
             self.ranked = self.pairs.step(self.time,self.people)
             self.events = self.monitor.tick(self.time,self.ranked)
@@ -328,7 +328,7 @@ class Window(Review,QWidget):
             self.controls(False)
             self.status.setText("Đã phát hết video")
             for event in self.monitor.finish():
-                self.receive(event,self.buffer.three(event.start))
+                self.receive(event,self.buffer.evidence(event,event.start))
         except Exception as error:
             self.pause()
             self.controls(False)

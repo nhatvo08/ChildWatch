@@ -1,4 +1,5 @@
 import unittest
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest
@@ -9,7 +10,9 @@ app = QApplication.instance() or QApplication([])
 class InterfaceTests(unittest.TestCase):
     def test_load_pause_step_rewind_and_overlays(self):
         from src.ops.ui import Window
-        w = Window()
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w = Window(vault_dir=Path(tmp.name))
         try:
             w.show()
             w.open_video(Path("datasets/raw/violence-detection-dataset/non-violent/cam1/1.mp4"))

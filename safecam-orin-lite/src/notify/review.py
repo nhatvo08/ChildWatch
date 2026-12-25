@@ -19,7 +19,7 @@ class Review:
         from src.ops.ui import button,label,panel
         self.vault = Vault(root)
         self.source = None
-        self.notice = button("",lambda:self.buttons.button(2).click(),True)
+        self.notice = button("",self.open_pending,True)
         self.missed = button("Báo bỏ sót",self.report_missed)
         self.missed.setEnabled(False)
         self.review_pair = QComboBox()
@@ -91,6 +91,10 @@ class Review:
         if any(datetime.now().timestamp()>=r["expires"] for r in self.records):
             self.refresh()
 
+    def open_pending(self):
+        self.filter.setCurrentIndex(0)
+        self.buttons.button(2).click()
+
     def refresh(self):
         rows = self.vault.rows()
         pending = sum(r["decision"] is None for r in rows)
@@ -133,6 +137,8 @@ class Review:
         if row:
             name = "Người dùng báo bỏ sót" if row["kind"]=="MANUAL" else "Tình huống cần xem"
             pair = " ↔ ".join("#"+str(i) for i in row["pair"]) or "Chưa rõ cặp"
+            if row.get("missing_pair"):
+                name += " · Thiếu vị trí cặp ở một số ảnh"
             self.context.setText(f"{name}    ·    {pair}    ·    {row['start']:.2f} s")
         else:
             self.context.setText("Chưa có tình huống trong danh sách này")
@@ -162,12 +168,21 @@ class Review:
         if self.source is None:
             with self.path.open("rb") as file:
                 self.source = hashlib.file_digest(file,"sha256").hexdigest()
-        key = self.vault.add(self.source,event,images)
-        if key:
-            self.filter.setCurrentIndex(0)
-            self.refresh()
-            if event.stage=="RED_CONFIRMED":
-                self.pause()
+        key = self.vault.add(self.source,event,images,resolve=True)
+        if not key:
+            return None
+        existing = self.vault.read(key)
+        if event.stage=="MANUAL":
+            self.buttons.button(2).click()
+        self.filter.setCurrentIndex(1 if existing["decision"] else 0)
+        self.refresh()
+        for index,row in enumerate(self.records):
+            if row["id"]==key:
+                self.queue.setCurrentRow(index)
+                break
+        if event.stage=="RED_CONFIRMED":
+            self.pause()
+        return key
 
     def report_missed(self):
         self.pause()
@@ -175,8 +190,7 @@ class Review:
         d = next((x for x in self.ranked if x.key==key),None)
         x = tensor(d.history) if d and len(d.history)>=10 else None
         event = Observation(key or (),self.time,"manual","MANUAL",features=x)
-        self.receive(event,self.buffer.three(max(0,self.time-2.5)))
-        self.buttons.button(2).click()
+        self.receive(event,self.buffer.evidence(event,max(0,self.time-2.5)))
 
     def update_review(self):
         key = self.review_pair.currentData()
@@ -188,4 +202,5 @@ class Review:
                 self.review_pair.setCurrentIndex(self.review_pair.count()-1)
         self.missed.setEnabled(True)
         for event in self.events:
-            self.receive(event,self.buffer.three(event.start))
+            if event.stage in ("RED_CONFIRMED","YELLOW_LOG"):
+                self.receive(event,self.buffer.evidence(event,event.start))

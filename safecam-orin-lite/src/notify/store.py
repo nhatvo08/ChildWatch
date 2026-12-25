@@ -71,7 +71,7 @@ class Vault:
         with self.transaction() as db:
             return [decode(payload) for payload, in db.execute("SELECT payload FROM cases ORDER BY expires DESC")]
 
-    def add(self,source,event,images):
+    def add(self,source,event,images,*,resolve=False):
         if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL"):
             return None
         if len(images)!=3 or sum(map(len,images))>105000:
@@ -79,16 +79,18 @@ class Vault:
         now = time.time()
         key = hashlib.sha256(f"{source}-{event.key}-{event.start:.2f}".encode()).hexdigest()
         row = dict(id=key,source=source,created=now,expires=now+self.ttl,start=event.start,
-                   pair=list(event.key),kind=event.stage,channel=event.channel,scores=event.scores,
+                   pair=list(event.key),missing_pair=event.missing_pair,kind=event.stage,channel=event.channel,scores=event.scores,
                    images=[b64encode(x).decode() for x in images],features=None,ack=None,
                    decision=None,when=None,note="")
         if event.features is not None:
             row["features"] = b64encode(np.asarray(event.features,"<f4").tobytes()).decode()
         with self.transaction() as db:
             records = [decode(p) for p, in db.execute("SELECT payload FROM cases WHERE expires>?",(now,))]
-            if any(r["source"]==source and r["pair"]==row["pair"]
-                   and abs(r["start"]-event.start)<2.5 for r in records):
-                return None
+            matching = [r for r in records if r["source"]==source and r["pair"]==row["pair"]
+                        and abs(r["start"]-event.start)<2.5]
+            if matching:
+                closest = min(matching,key=lambda r:abs(r["start"]-event.start))
+                return closest["id"] if resolve else None
             if event.stage=="YELLOW_LOG" and sum(
                     r["kind"]=="YELLOW_LOG" and date.fromtimestamp(r["created"])==date.today()
                     for r in records)>=15:
