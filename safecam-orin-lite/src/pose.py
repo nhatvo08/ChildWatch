@@ -52,10 +52,17 @@ class Pose:
         self.model = YOLO(str(validate(PRETRAINED / "yolo26s-pose.pt")), task="pose")
 
     def __call__(self, frame):
-        if frame.shape != (384, 672, 3):
+        return self.batch([frame])[0]
+
+    def batch(self, frames):
+        if any(frame.shape != (384, 672, 3) for frame in frames):
             raise ValueError("Cần ảnh BGR 672 × 384")
-        result = self.model.predict(frame, imgsz=(384, 672), device=0, half=True,
-                                    conf=0.10, verbose=False, save=False)[0]
+        results = self.model.predict(frames, imgsz=(384, 672), device=0, half=False,
+                                     conf=0.10, verbose=False, save=False)
+        return [self.people(r) for r in results]
+
+    @staticmethod
+    def people(result):
         boxes = result.boxes.data.float().cpu().numpy()
         joints = result.keypoints.data.float().cpu().numpy()
         return [Person(row[:4], float(row[4]), k) for row, k in zip(boxes, joints)
