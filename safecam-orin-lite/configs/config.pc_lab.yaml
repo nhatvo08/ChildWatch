@@ -1,0 +1,13 @@
+size: [672, 384]
+fps: 12
+top_k: 8
+window: 3.2
+samples: 48
+stride: 0.5
+post_observe: 1.5
+channels: [K, B]
+shadow_mode: true
+audio: false
+mp4: false
+video_2b: false
+retention_days: 14
