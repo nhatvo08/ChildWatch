@@ -34,7 +34,7 @@ def pose_model():
 def inputs():
     video = read_video(SAMPLE)
     images = np.stack([next(video)[1][:,:,::-1] for _ in range(3)])
-    with np.load(CORPUS) as data:
+    with np.load(CORPUS,allow_pickle=False) as data:
         x = data["x"][data["split"]=="test"][:3]
     return torch.from_numpy(images).permute(0,3,1,2).contiguous().float()/255,torch.from_numpy(x)
 

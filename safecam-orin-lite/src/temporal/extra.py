@@ -174,7 +174,7 @@ def train(paths):
                   normalized_fps=10,shape=[7,48,17,2],window_sec=3.2)
     staging = V3.with_suffix(".training")
     try:
-        with np.load(CORPUS) as ds:
+        with np.load(CORPUS,allow_pickle=False) as ds:
             report.update(fit(model,ds,clips))
             torch.save(model.state_dict(),staging)
             winner = load_model(staging)

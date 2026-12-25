@@ -87,7 +87,7 @@ def candidate(v):
     if set(labels)!={0,1}:
         raise ValueError("Cần mẫu được duyệt thuộc cả hai lớp")
     torch.manual_seed(731)
-    with np.load(CORPUS) as ds:
+    with np.load(CORPUS,allow_pickle=False) as ds:
         idx = ds["split"]=="train"
         anchor,targets = ds["x"][idx],ds["y"][idx]
     # At least 3 anchor examples per new window. Only tune the final layer.

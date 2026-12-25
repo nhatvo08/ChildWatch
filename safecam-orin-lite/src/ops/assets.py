@@ -32,9 +32,12 @@ def fetch():
         path = PRETRAINED / name
         if not path.exists():
             part = path.with_suffix(".download")
-            with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as out:
-                shutil.copyfileobj(response, out)
-            validate(part, name).replace(path)
+            try:
+                with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as out:
+                    shutil.copyfileobj(response, out)
+                validate(part, name).replace(path)
+            finally:
+                part.unlink(missing_ok=True)
         print("SHA-256 OK", validate(path))
 
 

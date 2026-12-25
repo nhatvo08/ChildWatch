@@ -6,6 +6,7 @@ from datetime import date
 import hashlib
 import json
 import sqlite3
+from threading import Lock
 import time
 
 import numpy as np
@@ -63,16 +64,19 @@ class Vault:
         self.ttl = config()["retention_days"]*86400
         self.audit = AuditLog(self.root)
         self._cache = {}
+        self._cache_lock = Lock()
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY,expires REAL,payload BLOB)")
         self.purge()
 
     def _decode_cached(self,key,payload):
-        cached = self._cache.get(key)
-        if cached is not None and cached[0]==payload:
-            return _copy_row(cached[1])
+        with self._cache_lock:
+            cached = self._cache.get(key)
+            if cached is not None and cached[0]==payload:
+                return _copy_row(cached[1])
         row = decode(payload)
-        self._cache[key] = (payload,row)
+        with self._cache_lock:
+            self._cache[key] = (payload,row)
         return _copy_row(row)
 
     @contextmanager
@@ -88,8 +92,10 @@ class Vault:
             expired = [k for k, in db.execute("SELECT id FROM cases WHERE expires<=?",(cutoff,))]
             if expired:
                 db.execute("DELETE FROM cases WHERE expires<=?",(cutoff,))
+                with self._cache_lock:
+                    for k in expired:
+                        self._cache.pop(k,None)
                 for k in expired:
-                    self._cache.pop(k,None)
                     self._remove_clip(k)
                 self.clear_candidates()
             live = {k for k, in db.execute("SELECT id FROM cases")}
@@ -151,9 +157,10 @@ class Vault:
         with self.transaction() as db:
             items = db.execute("SELECT id,payload FROM cases ORDER BY expires DESC").fetchall()
         live = {k for k,_ in items}
-        for k in list(self._cache):
-            if k not in live:
-                self._cache.pop(k,None)
+        with self._cache_lock:
+            for k in list(self._cache):
+                if k not in live:
+                    self._cache.pop(k,None)
         return [self._decode_cached(k,p) for k,p in items]
 
     def add(self,source,event,images,*,resolve=False):
@@ -186,14 +193,16 @@ class Vault:
                 return None
             blob = encode(row)
             db.execute("INSERT INTO cases VALUES (?,?,?)",(key,row["expires"],blob))
-            self._cache[key] = (blob,_copy_row(row))
+            with self._cache_lock:
+                self._cache[key] = (blob,_copy_row(row))
         self.audit.record("case.created",key,{"kind":event.stage,"channel":event.channel})
         return key
 
     def _read(self,db,key):
         value = db.execute("SELECT payload FROM cases WHERE id=? AND expires>?",(key,time.time())).fetchone()
         if not value:
-            self._cache.pop(key,None)
+            with self._cache_lock:
+                self._cache.pop(key,None)
             raise ValueError("Mục đã hết hạn")
         return self._decode_cached(key,value[0])
 
@@ -207,7 +216,8 @@ class Vault:
             update(row)
             blob = encode(row)
             db.execute("UPDATE cases SET payload=? WHERE id=?",(blob,key))
-            self._cache[key] = (blob,_copy_row(row))
+            with self._cache_lock:
+                self._cache[key] = (blob,_copy_row(row))
 
     def ack(self,key):
         self.change(key,lambda r:r.update(ack=r["ack"] or time.time()))

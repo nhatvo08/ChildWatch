@@ -24,7 +24,7 @@ def compare():
     info = json.loads(V2_REPORT.read_text())
     if sha(CORPUS)!=info["corpus"] or sha(V2)!=info["model"]:
         raise ValueError("Cần đo lại trên cùng phiên bản dữ liệu và trọng số")
-    with np.load(CORPUS) as ds:
+    with np.load(CORPUS,allow_pickle=False) as ds:
         test = ds["split"]=="test"
         x = torch.from_numpy(ds["x"][test]).cuda()
         return {key:evaluate(load_model(path),x,ds["y"][test],ds["group"][test])
