@@ -90,3 +90,18 @@ class Tier2BTests(unittest.TestCase):
             p = scorer.score_pair(buf, (1, 2), 1.0)
             self.assertIsNotNone(p)
             self.assertTrue(0.0 <= p <= 1.0)
+
+    def test_ui_tier2b_selector_and_score_breakdown(self):
+        from test_review import app
+        from src.ops.ui import Window
+        with TemporaryDirectory() as tmp:
+            w = Window(vault_dir=Path(tmp))
+            try:
+                self.assertEqual(w.tier2b_box.currentIndex(), 0)
+                self.assertIn("Lite", w.tier2b_box.currentText())
+                w.display_score(0.66, (5, 12), 0.5, score_2a=0.42, score_2b=0.90)
+                self.assertIn("2A 42%", w.indicator.text())
+                self.assertIn("2B 90%", w.indicator.text())
+                self.assertIn("#12", w.indicator.text())
+            finally:
+                w.close()

@@ -18,6 +18,7 @@ from src.ops.metrics_ui import Metrics,V3_LABEL
 from src.ops.training_ui import TrainingUI
 from src.temporal import trials
 from src.temporal.inference import network,score
+from src.temporal.tier2b import Tier2BScorer,VIDEOMAE_CKPT,VIT_SEG4_CKPT,load_tier2b
 from src.temporal.train import V2,V3
 from src.perception.pipeline import Pipeline
 from src.perception.playback import Buffered,detect_batches
@@ -91,6 +92,23 @@ def pixmap(frame):
 @cache
 def detector():
     return Pose()
+
+
+@cache
+def tier2b_runner(index):
+    path = (None,VIDEOMAE_CKPT,VIT_SEG4_CKPT)[index]
+    if path is None or not path.is_file():
+        return None,0.5
+    import torch
+    model,meta = load_tier2b(path)
+    kind = meta["kind"]
+    per_seg = int(meta.get("per_segment",3))
+    alpha = float(meta.get("alpha",0.5))
+    device = next(model.parameters()).device
+    shape = (1,3,16,224,224) if kind=="videomae_v2_small" else (1,4,per_seg,3,224,224)
+    with torch.inference_mode():
+        _ = model(torch.zeros(shape,device=device))
+    return Tier2BScorer(model,kind,per_segment=per_seg),alpha
 
 
 _WARMED = set()
@@ -169,11 +187,22 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             self.model_box.addItem(V3_LABEL)
         self.model_box.currentIndexChanged.connect(self.restart_analysis)
         options.addWidget(self.model_box)
+        options.addWidget(label("Tầng 2B","muted"))
+        self.tier2b_box = QComboBox()
+        self.tier2b_box.addItems([
+            "Tắt  ·  Lite mặc định",
+            "VideoMAE-v2-Small  ·  R&D",
+            "ViT-Small 4 đoạn  ·  4s",
+        ])
+        self.tier2b_box.model().item(1).setEnabled(VIDEOMAE_CKPT.is_file())
+        self.tier2b_box.model().item(2).setEnabled(VIT_SEG4_CKPT.is_file())
+        self.tier2b_box.currentIndexChanged.connect(self.restart_analysis)
+        options.addWidget(self.tier2b_box)
         options.addStretch()
         self.fall_toggle = QCheckBox("Theo dõi té ngã  ·  thử nghiệm")
         self.fall_toggle.toggled.connect(self.restart_analysis)
         options.addWidget(self.fall_toggle)
-        for option in (self.model_box,self.fall_toggle):
+        for option in (self.model_box,self.tier2b_box,self.fall_toggle):
             option.setToolTip("Thay đổi sẽ phân tích lại video từ đầu.")
         self.viewer.addLayout(options)
         self.review_limit = label("","muted")
@@ -253,7 +282,8 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         self.display_score(None,(),.5)
         self.controls(False)
 
-    def display_score(self,value,key=(),threshold=.5,*,stage="",queued=False,observing=False):
+    def display_score(self,value,key=(),threshold=.5,*,stage="",queued=False,observing=False,
+                      score_2a=None,score_2b=None):
         thresh_pct = round(threshold*100)
         if value is None:
             self.threshold_label.setText(f"Điểm: —  ·  Ngưỡng: {thresh_pct}%")
@@ -263,9 +293,12 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             return
         pct = float(value)*100
         pair = f"#{key[0]} ↔ #{key[1]}" if len(key)==2 else "Chưa rõ cặp"
+        detail = ""
+        if score_2a is not None and score_2b is not None:
+            detail = f"\n2A {score_2a*100:.0f}%  ·  2B {score_2b*100:.0f}%"
         self.threshold_label.setText(f"Điểm: {pct:.1f}%  ·  Ngưỡng: {thresh_pct}%")
         if value<threshold:
-            self.indicator.setText(f"{pair}  ·  {pct:.1f}%\nDưới ngưỡng kiểm tra")
+            self.indicator.setText(f"{pair}  ·  {pct:.1f}%\nDưới ngưỡng kiểm tra{detail}")
             self.indicator.setStyleSheet("color:#0d7a5f;font-weight:600")
             self.score_bar.setPixmap(_score_bar_pixmap(value,threshold,(95,122,13)))
             return
@@ -278,7 +311,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         else:
             msg = "Có dấu hiệu bất thường, cần xác minh"
             hex_color,bgr = ("#b44155",(85,65,180)) if value>=max(threshold+.2,.75) else ("#b45b14",(20,91,180))
-        self.indicator.setText(f"{pair}  ·  {pct:.1f}%\n{msg}")
+        self.indicator.setText(f"{pair}  ·  {pct:.1f}%\n{msg}{detail}")
         self.indicator.setStyleSheet(f"color:{hex_color};font-weight:700")
         self.score_bar.setPixmap(_score_bar_pixmap(value,threshold,bgr))
 
@@ -291,6 +324,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         if hasattr(self,"vault"):
             self.vault.audit.record("config.change",detail={
                 "model_index":self.model_box.currentIndex(),
+                "tier2b_index":self.tier2b_box.currentIndex(),
                 "fall_enabled":self.fall_toggle.isChecked()})
         if self.path:
             self.open_video(self.path)
@@ -408,7 +442,9 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             model = network(weights) if weights is not None else network()
             _warm_model(model)
             predict = lambda x,m=model:score(x,m)
-        self.core = Pipeline(self.fps,predict,fall_enabled=self.fall_toggle.isChecked())
+        tier2b,alpha = tier2b_runner(self.tier2b_box.currentIndex())
+        self.core = Pipeline(self.fps,predict,fall_enabled=self.fall_toggle.isChecked(),
+                             tier2b=tier2b,alpha=alpha)
         self.tracker,self.pairs,self.monitor = self.core.tracker,self.core.pairs,self.core.monitor
         self.people, self.ranked = [], []
         self.privacy,self.buffer = Privacy(),Buffer()
@@ -446,7 +482,7 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             self.boxes = boxes
             need_mask = self.time+1e-6 >= self.buffer.due or self.toggles["safe"].isChecked()
             pending = self.face_pool.submit(self.privacy.faces,image) if need_mask else None
-            self.people,self.ranked,self.events = self.core.step(self.time,boxes)
+            self.people,self.ranked,self.events = self.core.step(self.time,boxes,frame=image)
             if need_mask:
                 self.safe = self.privacy.apply(image,boxes,pending)
             else:
@@ -456,12 +492,16 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             self.buffer.add(self.time,self.safe,self.people,preview=image)
             self.buffer.add_clip(self.time,image,self.people)
             self.count = len(self.people)
-            scored = [(s.scores[-1],s.key,s.stage) for s in [*self.monitor.states.values(),*self.events]
+            scored = [(s.scores[-1],s.key,s.stage,
+                       s.scores_2a[-1] if s.scores_2a else None,
+                       s.scores_2b[-1] if s.scores_2b else None)
+                      for s in [*self.monitor.states.values(),*self.events]
                       if s.scores and s.scores[-1] is not None]
             if scored:
-                peak,key,stage = max(scored,key=lambda item:item[0])
+                peak,key,stage,s2a,s2b = max(scored,key=lambda item:item[0])
                 self.display_score(peak,key,self.monitor.threshold,stage=stage,
-                                   queued=stage in ("RED_CONFIRMED","YELLOW_LOG"))
+                                   queued=stage in ("RED_CONFIRMED","YELLOW_LOG"),
+                                   score_2a=s2a,score_2b=s2b)
             else:
                 peak = None
                 self.display_score(None,(),self.monitor.threshold,observing=bool(self.monitor.states))
@@ -572,6 +612,8 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             photo.clear()
         if hasattr(self,"buffer"):
             self.buffer.clear_local()
+        if hasattr(self,"core") and self.core.roi_buffer is not None:
+            self.core.roi_buffer.clear()
         self.clip_pool.shutdown(wait=True,cancel_futures=True)
         self.face_pool.shutdown(wait=True,cancel_futures=True)
         self.hash_pool.shutdown(wait=True,cancel_futures=True)
