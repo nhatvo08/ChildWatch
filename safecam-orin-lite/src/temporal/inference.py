@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 from src.perception.dyad import body,tensor
+from src.temporal.fusion import fuse_scores,joint_visibility
 from src.temporal.train import load_model
 
 network = cache(load_model)
@@ -57,12 +58,15 @@ class Observation:
     last: float = 0.
     interrupted: bool = False
     missing_pair: bool = False
+    scores_2a: list = field(default_factory=list)
+    scores_2b: list = field(default_factory=list)
 
 
 class Monitor:
-    def __init__(self,predict=score,threshold=.5):
+    def __init__(self,predict=score,threshold=.5,*,tier2b=None,alpha=.5):
         self.states,self.cooldown = {},{}
         self.predict,self.threshold = predict,threshold
+        self.tier2b,self.alpha = tier2b,alpha
         self.last = None
         self.impacts = {}
 
@@ -77,7 +81,7 @@ class Monitor:
         self.states.clear()
         return partial
 
-    def tick(self,t,ranked):
+    def tick(self,t,ranked,*,roi_buffer=None):
         if self.last is not None and (t<=self.last or t-self.last>1):
             self.states.clear()
             self.cooldown.clear()
@@ -107,13 +111,21 @@ class Monitor:
                 continue
             final = age+1e-6 >= 2.5
             value = None
+            val_2a = None
+            val_2b = None
             if d and len(d.history)>=6:
                 x = tensor(d.history)
-                value = self.predict(x)
-                if not np.isfinite(value):
+                val_2a = self.predict(x)
+                if not np.isfinite(val_2a):
                     raise ValueError("Điểm bất thường")
+                if self.tier2b is not None and roi_buffer is not None:
+                    val_2b = self.tier2b.score_pair(roi_buffer,key,t)
+                value = fuse_scores(val_2a,val_2b,self.alpha,
+                                    visibility=joint_visibility(x))
                 if value>=self.threshold and s.features is None:
                     s.features = x
+            s.scores_2a.append(val_2a)
+            s.scores_2b.append(val_2b)
             s.scores.append(value)
             s.next_at += .5
             if not final:
