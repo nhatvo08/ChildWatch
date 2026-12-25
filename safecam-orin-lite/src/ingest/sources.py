@@ -38,6 +38,8 @@ def ensure(row):
 
 
 def prepare():
+    if (DATA/"manifest.csv").exists():
+        raise ValueError("Đã dùng danh mục v2. Dùng scripts.restore_pc để kiểm tra.")
     RAW.mkdir(exist_ok=True,parents=True)
     index = RAW / "airtlab-tree.json"
     if not index.exists():

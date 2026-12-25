@@ -15,6 +15,8 @@ def check_contract(**overrides):
             raise ValueError(f"Cấu hình Orin không khớp PC · {key}")
     channels = opts["channels"]
     if (not channels["kinetic_K"] or not channels["bullying_B"] or channels["weapon_W"]
+            or channels["fall_rule_F"] or pc["samples"]!=48 or orin["privacy"]["async_mp4_enabled"]
+            or orin["privacy"]["keyframes_per_event"]!=3
             or not orin["device"]["shadow_mode"] or orin["privacy"]["audio_enabled"]
             or not 1 <= opts["max_batch_size"] <= 3):
         raise ValueError("Sai cấu hình Lite")

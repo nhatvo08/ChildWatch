@@ -9,5 +9,6 @@ PySide6-Essentials==6.9.3
 onnx==1.19.1
 onnxruntime==1.23.2
 onnxslim==0.1.71
+onnxsim==0.4.36
 cryptography>=46,<49
 pyyaml==6.0.3
