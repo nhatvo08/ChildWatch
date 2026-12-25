@@ -26,7 +26,7 @@ def index_sources():
 
 
 def sample(r):
-    if not r["features"] or r["decision"] not in ("yes","no") or len(r["pair"])!=2:
+    if r.get("channel")=="F" or not r["features"] or r["decision"] not in ("yes","no") or len(r["pair"])!=2:
         raise ValueError("Cần kết quả rõ ràng và cửa sổ của một cặp")
     x = np.frombuffer(b64decode(r["features"],validate=True),"<f4").reshape(7,48,17,2)
     if (not np.isfinite(x).all() or np.abs(x).max()>20 or

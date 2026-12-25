@@ -1,5 +1,4 @@
 """Offline PC viewer. All track IDs are local to the current video."""
-import json
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from functools import cache
@@ -13,9 +12,11 @@ from PySide6.QtGui import QFontDatabase, QImage, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
-from src.ops.lab import DATA, config
+from src.ops.lab import config
 from src.notify.review import Review
-from src.temporal.train import REPORT
+from src.ops.metrics_ui import Metrics
+from src.temporal.inference import network,score
+from src.temporal.train import V2
 from src.perception.pipeline import Pipeline
 from src.privacy.privacy import Privacy,Buffer
 from src.perception.pose import Pose, read_video
@@ -36,6 +37,7 @@ QFrame#rail {background:#132f37}
 #muted {color:#55706c}
 QPushButton,QComboBox {background:#e5efeb;font-weight:600;border:none;border-radius:8px;padding:9px 13px}
 QPushButton:hover {background:#cde5dc}
+QComboBox:hover {background:#cde5dc}
 QPushButton#primary {background:#116757;color:white}
 QPushButton#primary:hover {background:#0a5344}
 QPushButton:disabled, QPushButton#primary:disabled {color:#798b87;background:#eef2ef}
@@ -87,7 +89,7 @@ def detector():
     return Pose()
 
 
-class Window(Review,QWidget):
+class Window(Review,Metrics,QWidget):
     def __init__(self,vault_dir=None):
         super().__init__()
         if "Segoe UI" not in QFontDatabase.families():
@@ -117,6 +119,7 @@ class Window(Review,QWidget):
         outer.addWidget(rail)
         outer.addWidget(self.pages,1)
         self.viewer = self.page("Phân tích video")
+        self.viewer.setSpacing(9)
         heading = QHBoxLayout()
         heading.addWidget(label("Phân tích video","title"))
         heading.addStretch()
@@ -125,6 +128,20 @@ class Window(Review,QWidget):
         self.viewer.addLayout(heading)
         self.status = label("Chọn video trên máy để bắt đầu.","muted")
         self.viewer.addWidget(self.status)
+        options = QHBoxLayout()
+        options.addWidget(label("Mô hình","muted"))
+        self.model_box = QComboBox()
+        self.model_box.addItems(["AIRTLab  ·  mặc định","RWF + AIRTLab  ·  thử nghiệm"])
+        self.model_box.model().item(1).setEnabled(V2.is_file())
+        self.model_box.currentIndexChanged.connect(self.restart_analysis)
+        options.addWidget(self.model_box)
+        options.addStretch()
+        self.fall_toggle = QCheckBox("Theo dõi té ngã  ·  thử nghiệm")
+        self.fall_toggle.toggled.connect(self.restart_analysis)
+        options.addWidget(self.fall_toggle)
+        for option in (self.model_box,self.fall_toggle):
+            option.setToolTip("Thay đổi sẽ phân tích lại video từ đầu.")
+        self.viewer.addLayout(options)
         body = QHBoxLayout()
         body.setSpacing(16)
         self.viewer.addLayout(body,1)
@@ -154,13 +171,15 @@ class Window(Review,QWidget):
         side, self.details = panel(QVBoxLayout)
         side.setFixedWidth(265)
         body.addWidget(side)
+        self.details.setSpacing(9)
         self.details.addWidget(label("THEO DÕI  /  TỨC THỜI","label"))
         self.totals = label("0 người  ·  0 cặp","metric")
         self.details.addWidget(self.totals)
         self.performance = label("Chưa có phép đo","muted")
         self.details.addWidget(self.performance)
-        self.details.addWidget(label("CẶP ƯU TIÊN  /  K · B","label"))
+        self.details.addWidget(label("4 CẶP ƯU TIÊN  /  K · B","label"))
         self.pair_info = label("Đang chờ dữ liệu")
+        self.pair_info.setMaximumHeight(100)
         self.details.addWidget(self.pair_info)
         self.indicator = label("Chưa có điểm mô hình","muted")
         self.indicator.setWordWrap(True)
@@ -177,50 +196,16 @@ class Window(Review,QWidget):
             self.toggles[key] = check
             self.details.addWidget(check)
         self.viewer.addWidget(label("K   Xung lực tay       B   Tiếp xúc kéo dài / vây quanh       •   Cần người xác minh", "muted"))
-        self.training = self.page("Huấn luyện")
-        self.training.addWidget(label("Kết quả huấn luyện","title"))
-        self.training.addWidget(label("AIRTLab   /   Nghiên cứu trên PC   /   Chưa có tập kiểm thử độc lập theo người", "muted"))
-        results, summary = panel(QVBoxLayout)
-        self.training.addWidget(results,1)
-        self.quality = label("Chưa có kết quả","metric")
-        self.quality.setWordWrap(True)
-        summary.addWidget(self.quality)
-        self.chart = label("")
-        self.chart.setScaledContents(True)
-        self.chart.setFixedHeight(180)
-        summary.addWidget(self.chart)
-        summary.addWidget(label("Xanh   F1 trên tập chọn mô hình       •       Cam   Hàm mất mát khi train (chuẩn hóa theo đỉnh)", "muted"))
-        self.confusion = label("")
-        summary.addWidget(self.confusion)
-        summary.addWidget(button("Đọc lại báo cáo",self.reload_metrics))
-        self.reload_metrics()
+        self.setup_metrics()
         self.setup_review(vault_dir)
         self.nav.addStretch()
         self.nav.addWidget(label("●   Chế độ quan sát\n     Chỉ lưu trên máy"))
         self.buttons.button(0).click()
         self.controls(False)
 
-    def reload_metrics(self):
-        if not REPORT.exists():
-            return
-        stats = json.loads(REPORT.read_text("utf8"))
-        test = stats["test"]["scene"]
-        history = stats["history"]
-        self.quality.setText(
-            f"DyadGCN-Lite    /    {stats['parameters']:,} tham số    /    Chọn vòng {stats['best_epoch']} trên {len(history)}\n\n"
-            f"Theo cảnh    ·    F1 {test['f1']:.1%}     Precision {test['precision']:.1%}     Recall {test['recall']:.1%}")
-        self.confusion.setText(
-            f"Dương đúng   {test['tp']}       Âm đúng   {test['tn']}       Báo nhầm   {test['fp']}       Bỏ sót   {test['fn']}\n\n"
-            "Điểm trung bình theo cảnh ở ngưỡng 0,5. Kết quả chưa đo toàn bộ quy trình cảnh báo.")
-        chart = np.full((180,700,3),(247,249,246),np.uint8)
-        for y in range(10,171,40):
-            cv2.line(chart,(0,y),(700,y),(228,233,224))
-        for key,color in (("loss",(37,140,221)),("val_f1",(103,114,16))):
-            peak = max(r["loss"] for r in history) if key=="loss" else 1
-            xy = np.int32([(8+i*684/max(1,len(history)-1),170-r[key]*160/peak)
-                           for i,r in enumerate(history)])
-            cv2.polylines(chart,[xy],False,color,3,cv2.LINE_AA)
-        self.chart.setPixmap(pixmap(chart))
+    def restart_analysis(self):
+        if self.path:
+            self.open_video(self.path)
 
     def page(self, name):
         page = QWidget()
@@ -272,7 +257,8 @@ class Window(Review,QWidget):
         for photo in self.photos:
             photo.clear()
         self.missed.setEnabled(False)
-        self.core = Pipeline(self.fps)
+        predict = (lambda x:score(x,network(V2))) if self.model_box.currentIndex() else score
+        self.core = Pipeline(self.fps,predict,fall_enabled=self.fall_toggle.isChecked())
         self.tracker,self.pairs,self.monitor = self.core.tracker,self.core.pairs,self.core.monitor
         self.people, self.ranked = [], []
         self.privacy,self.buffer = Privacy(),Buffer()
@@ -322,9 +308,11 @@ class Window(Review,QWidget):
             self.clock.setText(f"{self.time:.2f} s")
             self.status.setText(f"{self.path.name[:52]}    /    {self.fps} fps    /    Xanh   Xung lực tay     •     Cam   Điểm mô hình")
             self.totals.setText(f"{self.count} người  ·  {len(self.ranked)} cặp")
-            self.pair_info.setText("\n".join(
+            details = [
                 f"#{p.key[0]} ↔ #{p.key[1]}    {p.distance:.2f} thân    {p.trigger or '·'}"
-                for p in self.ranked) or "Chưa có cặp phù hợp")
+                for p in self.ranked]
+            self.pair_info.setText("\n".join(details[:4]) or "Chưa có cặp phù hợp")
+            self.pair_info.setToolTip("\n".join(details))
             ms = (perf_counter()-start)*1000
             self.performance.setText(f"{ms:.1f} ms / khung")
             self.controls(True)

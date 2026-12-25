@@ -72,8 +72,11 @@ class Vault:
             return [decode(payload) for payload, in db.execute("SELECT payload FROM cases ORDER BY expires DESC")]
 
     def add(self,source,event,images,*,resolve=False):
-        if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL"):
+        if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL","FALL_REVIEW"):
             return None
+        fall = event.stage=="FALL_REVIEW"
+        if (event.channel=="F")!=fall or (fall and len(event.key)!=1):
+            raise ValueError("Kênh té ngã chỉ theo dõi một người")
         if len(images)!=3 or sum(map(len,images))>105000:
             raise ValueError("Cần ba ảnh đã che mặt")
         now = time.time()
@@ -82,7 +85,7 @@ class Vault:
                    pair=list(event.key),missing_pair=event.missing_pair,kind=event.stage,channel=event.channel,scores=event.scores,
                    images=[b64encode(x).decode() for x in images],features=None,ack=None,
                    decision=None,when=None,note="")
-        if event.features is not None:
+        if not fall and event.features is not None:
             row["features"] = b64encode(np.asarray(event.features,"<f4").tobytes()).decode()
         with self.transaction() as db:
             records = [decode(p) for p, in db.execute("SELECT payload FROM cases WHERE expires>?",(now,))]
@@ -119,7 +122,8 @@ class Vault:
 
     def decide(self,key,decision,note):
         def apply(row):
-            if row["decision"] is not None or decision not in ("yes","no","unsure"):
+            choices = ("fall_yes","fall_no","unsure") if row["channel"]=="F" else ("yes","no","unsure")
+            if row["decision"] is not None or decision not in choices:
                 raise ValueError("Kết quả không hợp lệ hoặc đã xác minh")
             row.update(decision=decision,when=time.time(),note=note.strip()[:400])
         self.change(key,apply)

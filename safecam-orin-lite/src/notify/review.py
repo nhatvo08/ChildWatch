@@ -11,7 +11,8 @@ from src.temporal.inference import Observation
 from src.notify.store import Vault
 from src.temporal.feedback import approve,revoke,dataset
 
-CHOICES = {"yes":"Có bạo lực","no":"Không có bạo lực","unsure":"Không chắc"}
+CHOICES = {"yes":"Có bạo lực","no":"Không có bạo lực","unsure":"Không chắc",
+           "fall_yes":"Có té ngã","fall_no":"Không té ngã"}
 
 
 class Review:
@@ -36,7 +37,7 @@ class Review:
         head.addWidget(label("Xác minh tình huống","title"))
         head.addStretch()
         self.filter = QComboBox()
-        self.filter.addItems(["Chờ xác minh","Lịch sử","Có bạo lực","Không có bạo lực","Không chắc"])
+        self.filter.addItems(["Chờ xác minh","Lịch sử",*CHOICES.values()])
         head.addWidget(self.filter)
         page.addLayout(head)
         self.queue = QListWidget()
@@ -111,7 +112,8 @@ class Review:
         for row in self.records:
             stamp = datetime.fromtimestamp(row["created"]).strftime("%d/%m  %H:%M:%S")
             text = CHOICES.get(row["decision"],"Đã xem · Chờ xác minh" if row["ack"] else "Cần xác minh")
-            self.queue.addItem(f"  {stamp}      /      {row['start']:.2f} s      /      {text}")
+            kind = "Té ngã" if row["channel"]=="F" else "Tương tác"
+            self.queue.addItem(f"  {stamp}      /      {row['start']:.2f} s      /      {kind}      /      {text}")
         self.queue.setCurrentRow(0 if self.records else -1)
         self.queue.blockSignals(False)
         self.show_case(self.queue.currentRow())
@@ -121,7 +123,12 @@ class Review:
         self.selected = row
         version,_,y = dataset(self.vault)
         self.version.setText(f"Tập phản hồi    {version}     /     Có   {sum(y)}    ·    Không   {len(y)-sum(y)}    /    Chưa tự học")
-        can_train = bool(row and row["decision"] in ("yes","no") and row["features"] and not row.get("approved"))
+        fall = bool(row and row["channel"]=="F")
+        for key,b in self.choices.items():
+            b.setVisible(key=="unsure" or key.startswith("fall_")==fall)
+        if fall:
+            self.version.setText("Té ngã được xác minh riêng. Mục này không dùng để huấn luyện nhận diện bạo lực.")
+        can_train = bool(row and not fall and row["decision"] in ("yes","no") and row["features"] and not row.get("approved"))
         for box in (self.permission,self.quality_check):
             box.setChecked(False)
             box.setEnabled(can_train)
@@ -147,9 +154,11 @@ class Review:
                 w.setPixmap(p.scaled(262,150,Qt.KeepAspectRatio,Qt.SmoothTransformation))
         if row:
             name = "Người dùng báo bỏ sót" if row["kind"]=="MANUAL" else "Tình huống cần xem"
+            if fall:
+                name = "Kiểm tra khả năng té ngã"
             pair = " ↔ ".join("#"+str(i) for i in row["pair"]) or "Chưa rõ cặp"
             if row.get("missing_pair"):
-                name += " · Thiếu vị trí cặp ở một số ảnh"
+                name += " · Thiếu vị trí ở một số ảnh"
             self.context.setText(f"{name}    ·    {pair}    ·    {row['start']:.2f} s")
         else:
             self.context.setText("Chưa có tình huống trong danh sách này")
@@ -179,7 +188,7 @@ class Review:
         return self.receive(event,images,preview)
 
     def receive(self,event,images,preview=None):
-        if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL"):
+        if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL","FALL_REVIEW"):
             return
         if self.source is None:
             with self.path.open("rb") as file:
@@ -200,8 +209,10 @@ class Review:
             if row["id"]==key:
                 self.queue.setCurrentRow(index)
                 break
-        if event.stage=="RED_CONFIRMED":
+        if event.stage in ("RED_CONFIRMED","FALL_REVIEW"):
             self.pause()
+        if event.stage=="FALL_REVIEW" and not existing["decision"]:
+            self.notice.setText("Có thể té ngã  ·  Cần xác minh")
         return key
 
     def report_missed(self):
@@ -222,5 +233,5 @@ class Review:
                 self.review_pair.setCurrentIndex(self.review_pair.count()-1)
         self.missed.setEnabled(True)
         for event in self.events:
-            if event.stage in ("RED_CONFIRMED","YELLOW_LOG"):
+            if event.stage in ("RED_CONFIRMED","YELLOW_LOG","FALL_REVIEW"):
                 self.capture_event(event,event.start)

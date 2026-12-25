@@ -63,7 +63,8 @@ class Buffer:
 
     def evidence(self,event,start):
         items = self.nearest(start)
-        visible = [len(event.key)==2 and all(k in tracks for k in event.key)
+        size = 1 if event.channel=="F" else 2
+        visible = [len(event.key)==size and all(k in tracks for k in event.key)
                    for _,_,tracks in items]
         event.missing_pair = not all(visible)
         if not any(visible):
