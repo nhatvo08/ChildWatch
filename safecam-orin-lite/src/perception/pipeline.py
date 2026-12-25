@@ -1,6 +1,6 @@
 """Single-stream tracking and inference shared by desktop and headless clients."""
 import numpy as np
-from src.perception.detail import detect_frame
+from src.perception.detail import detect_batch,detect_frame
 from src.perception.tracking import Tracker
 from src.perception.dyad import Pairs
 from src.temporal.inference import Monitor,score
@@ -14,9 +14,13 @@ class Pipeline:
         self.pairs = Pairs()
         self.monitor = Monitor(predict)
         self.activity = np.zeros((2,2))
+        self.zoom_state = {}
 
     def detect(self,pose,image):
-        return detect_frame(pose,image,self.activity)
+        return detect_frame(pose,image,self.activity,self.zoom_state)
+
+    def detect_many(self,pose,images):
+        return detect_batch(pose,images,self.activity,self.zoom_state)
 
     def step(self,t,boxes,masks=()):
         people = self.tracker.update(t,boxes)

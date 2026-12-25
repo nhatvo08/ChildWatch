@@ -13,7 +13,7 @@ from PySide6.QtGui import QPixmap
 from src.perception.dyad import tensor
 from src.temporal.inference import Observation
 from src.notify.store import Vault
-from src.temporal.feedback import approve,revoke,dataset
+from src.temporal.feedback import approve,approved_rows,revoke
 
 CHOICES = {"yes":"Có bạo lực","no":"Không có bạo lực","unsure":"Không chắc",
            "fall_yes":"Có té ngã","fall_no":"Không té ngã"}
@@ -43,6 +43,8 @@ class Review:
         from src.ops.ui import button,label,panel
         self.vault = Vault(root)
         self.source = None
+        self._source_future = None
+        self._all_rows = []
         self.previews = {}
         self.notice = button("",self.open_pending,True)
         self.missed = button("Báo bỏ sót",self.report_missed)
@@ -198,6 +200,7 @@ class Review:
 
     def refresh(self):
         rows = self.vault.rows()
+        self._all_rows = rows
         pending = sum(r["decision"] is None for r in rows)
         self.notice.setText(f"Cần xác minh   ·   {pending}" if pending else "Không có mục chờ")
         index = self.filter.currentIndex()
@@ -217,8 +220,9 @@ class Review:
     def show_case(self,index):
         row = self.records[index] if index>=0 else None
         self.selected = row
-        version,_,y = dataset(self.vault)
-        self.version.setText(f"Tập phản hồi    {version}     /     Có   {sum(y)}    ·    Không   {len(y)-sum(y)}    /    Chưa tự học")
+        version,approved = approved_rows(self._all_rows)
+        yes = sum(r["decision"]=="yes" for r in approved)
+        self.version.setText(f"Tập phản hồi    {version}     /     Có   {yes}    ·    Không   {len(approved)-yes}    /    Chưa tự học")
         fall = bool(row and row["channel"]=="F")
         for key,b in self.choices.items():
             b.setVisible(key=="unsure" or key.startswith("fall_")==fall)
@@ -294,12 +298,21 @@ class Review:
         preview = self.buffer.preview(event,start)
         return self.receive(event,images,preview)
 
+    def _file_hash(self,path):
+        with path.open("rb") as file:
+            return hashlib.file_digest(file,"sha256").hexdigest()
+
+    def start_source_hash(self,path):
+        self._source_future = (path,self.hash_pool.submit(self._file_hash,path))
+
     def receive(self,event,images,preview=None):
         if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL","FALL_REVIEW"):
             return
         if self.source is None:
-            with self.path.open("rb") as file:
-                self.source = hashlib.file_digest(file,"sha256").hexdigest()
+            if self._source_future is not None and self._source_future[0]==self.path:
+                self.source = self._source_future[1].result()
+            else:
+                self.source = self._file_hash(self.path)
         key = self.vault.add(self.source,event,images,resolve=True)
         if not key:
             if event.stage=="YELLOW_LOG":

@@ -16,7 +16,7 @@ def resize_frame(frame,size,portrait_fit):
                               cv2.BORDER_CONSTANT,value=(114,114,114))
 
 
-def read_video(path: Path, fps=12, *, portrait_fit=False):
+def read_video(path: Path, fps=12, *, portrait_fit=False, info=None):
     size = tuple(config(fps=fps)["size"])
     if not Path(path).is_file():
         raise ValueError("Không tìm thấy video cục bộ")
@@ -25,6 +25,8 @@ def read_video(path: Path, fps=12, *, portrait_fit=False):
         rate = reader.get(cv2.CAP_PROP_FPS)
         if not reader.isOpened() or not 0 < rate <= 1000:
             raise ValueError("Không đọc được tốc độ khung hình")
+        if info is not None:
+            info["source_fps"] = float(rate)
         index, due, previous = 0, 0.0, -1
         while reader.grab():
             pts = reader.get(cv2.CAP_PROP_POS_MSEC) / 1000

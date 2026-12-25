@@ -39,15 +39,32 @@ def decode(payload):
     return json.loads(protect(payload,True))
 
 
+def _copy_row(row):
+    out = dict(row)
+    for k in ("pair","scores","images"):
+        if k in out and isinstance(out[k],list):
+            out[k] = list(out[k])
+    return out
+
+
 class Vault:
     def __init__(self,root=None):
         self.root = root or RUN/"private"
         self.root.mkdir(exist_ok=True,parents=True)
         self.file = self.root/"queue.db"
         self.ttl = config()["retention_days"]*86400
+        self._cache = {}
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY,expires REAL,payload BLOB)")
         self.purge()
+
+    def _decode_cached(self,key,payload):
+        cached = self._cache.get(key)
+        if cached is not None and cached[0]==payload:
+            return _copy_row(cached[1])
+        row = decode(payload)
+        self._cache[key] = (payload,row)
+        return _copy_row(row)
 
     @contextmanager
     def transaction(self):
@@ -57,9 +74,13 @@ class Vault:
             yield db
 
     def purge(self,now=None):
+        cutoff = time.time() if now is None else now
         with self.transaction() as db:
-            changed = db.execute("DELETE FROM cases WHERE expires<=?",(time.time() if now is None else now,))
-            if changed.rowcount:
+            expired = [k for k, in db.execute("SELECT id FROM cases WHERE expires<=?",(cutoff,))]
+            if expired:
+                db.execute("DELETE FROM cases WHERE expires<=?",(cutoff,))
+                for k in expired:
+                    self._cache.pop(k,None)
                 self.clear_candidates()
 
     def clear_candidates(self):
@@ -69,7 +90,12 @@ class Vault:
     def rows(self):
         self.purge()
         with self.transaction() as db:
-            return [decode(payload) for payload, in db.execute("SELECT payload FROM cases ORDER BY expires DESC")]
+            items = db.execute("SELECT id,payload FROM cases ORDER BY expires DESC").fetchall()
+        live = {k for k,_ in items}
+        for k in list(self._cache):
+            if k not in live:
+                self._cache.pop(k,None)
+        return [self._decode_cached(k,p) for k,p in items]
 
     def add(self,source,event,images,*,resolve=False):
         if event.stage not in ("RED_CONFIRMED","YELLOW_LOG","MANUAL","FALL_REVIEW"):
@@ -88,7 +114,8 @@ class Vault:
         if not fall and event.features is not None:
             row["features"] = b64encode(np.asarray(event.features,"<f4").tobytes()).decode()
         with self.transaction() as db:
-            records = [decode(p) for p, in db.execute("SELECT payload FROM cases WHERE expires>?",(now,))]
+            items = db.execute("SELECT id,payload FROM cases WHERE expires>?",(now,)).fetchall()
+            records = [self._decode_cached(k,p) for k,p in items]
             matching = [r for r in records if r["source"]==source and r["pair"]==row["pair"]
                         and abs(r["start"]-event.start)<2.5]
             if matching:
@@ -98,14 +125,17 @@ class Vault:
                     r["kind"]=="YELLOW_LOG" and date.fromtimestamp(r["created"])==date.today()
                     for r in records)>=15:
                 return None
-            db.execute("INSERT INTO cases VALUES (?,?,?)",(key,row["expires"],encode(row)))
+            blob = encode(row)
+            db.execute("INSERT INTO cases VALUES (?,?,?)",(key,row["expires"],blob))
+            self._cache[key] = (blob,_copy_row(row))
         return key
 
     def _read(self,db,key):
         value = db.execute("SELECT payload FROM cases WHERE id=? AND expires>?",(key,time.time())).fetchone()
         if not value:
+            self._cache.pop(key,None)
             raise ValueError("Mục đã hết hạn")
-        return decode(value[0])
+        return self._decode_cached(key,value[0])
 
     def read(self,key):
         with self.transaction() as db:
@@ -115,7 +145,9 @@ class Vault:
         with self.transaction() as db:
             row = self._read(db,key)
             update(row)
-            db.execute("UPDATE cases SET payload=? WHERE id=?",(encode(row),key))
+            blob = encode(row)
+            db.execute("UPDATE cases SET payload=? WHERE id=?",(blob,key))
+            self._cache[key] = (blob,_copy_row(row))
 
     def ack(self,key):
         self.change(key,lambda r:r.update(ack=r["ack"] or time.time()))

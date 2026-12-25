@@ -10,6 +10,7 @@ from src.ingest.manifest import load,sha
 from src.ingest.rwf import ROOT
 from src.perception.pose import Pose,read_video
 from src.perception.pipeline import Pipeline
+from src.perception.playback import Buffered,detect_batches
 from src.temporal.dataset import CORPUS
 from src.temporal.inference import Monitor,score
 from src.temporal.train import BEST,V2,V3,V2_REPORT,load_model,evaluate,metrics,write_report
@@ -40,12 +41,17 @@ def playback(row,pose,models,*,portrait_fit=True):
     others = {k:Monitor(lambda x,m=m:score(x,m)) for k,m in models.items() if k!="baseline"}
     events = {name:[] for name in models}
     pair_frames = 0
-    for t,image in read_video(DATA/row["file"],12,portrait_fit=portrait_fit):
-        _,dyads,results = core.step(t,core.detect(pose,image))
-        pair_frames += bool(dyads)
-        events["baseline"].extend(results)
-        for name,other in others.items():
-            events[name].extend(other.tick(t,dyads))
+    stream = Buffered(detect_batches(read_video(DATA/row["file"],12,portrait_fit=portrait_fit),
+                                     pose,activity=core.activity,state=core.zoom_state))
+    try:
+        for t,image,boxes in stream:
+            _,dyads,results = core.step(t,boxes)
+            pair_frames += bool(dyads)
+            events["baseline"].extend(results)
+            for name,other in others.items():
+                events[name].extend(other.tick(t,dyads))
+    finally:
+        stream.close()
     events["baseline"].extend(core.monitor.finish())
     for name,other in others.items():
         events[name].extend(other.finish())

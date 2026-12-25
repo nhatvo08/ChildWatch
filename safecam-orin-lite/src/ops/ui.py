@@ -20,6 +20,7 @@ from src.temporal import trials
 from src.temporal.inference import network,score
 from src.temporal.train import V2,V3
 from src.perception.pipeline import Pipeline
+from src.perception.playback import Buffered,detect_batches
 from src.privacy.privacy import Privacy,Buffer
 from src.perception.pose import Pose, read_video
 from src.ingest.sample import choose_sample
@@ -92,6 +93,28 @@ def detector():
     return Pose()
 
 
+_WARMED = set()
+
+
+def _warm_model(model):
+    ident = id(model)
+    if ident not in _WARMED:
+        score(np.zeros((7,48,17,2),np.float32),model)
+        _WARMED.add(ident)
+
+
+def _score_bar_pixmap(value,threshold,color):
+    w,h = 228,16
+    bar = np.full((h,w,3),(232,238,235),np.uint8)
+    if value is not None:
+        fill = int(round(max(0.,min(1.,float(value)))*w))
+        if fill>0:
+            bar[:,:fill] = color
+    tx = max(1,min(w-2,int(round(max(0.,min(1.,float(threshold)))*w))))
+    cv2.line(bar,(tx,0),(tx,h-1),(40,52,64),2)
+    return pixmap(bar)
+
+
 class Window(Review,Metrics,TrainingUI,QWidget):
     def __init__(self,vault_dir=None):
         super().__init__()
@@ -100,11 +123,14 @@ class Window(Review,Metrics,TrainingUI,QWidget):
                 QFontDatabase.addApplicationFont(f"C:/Windows/Fonts/{name}.ttf")
         cv2.setNumThreads(1)
         self.face_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="YuNet")
+        self.hash_pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix="Hash")
         self.setWindowTitle("ChildWatch  ·  Phòng thử nghiệm PC")
         self.resize(1310, 800)
         self.setStyleSheet(STYLE)
         self.fps = config()["fps"]
         self.path = self.stream = self.original = None
+        self.video_info = {}
+        self.step_ms = deque(maxlen=30)
         self.playing = self.busy = False
         self.time, self.count = 0., 0
         self.timer = QTimer(self, singleShot=True)
@@ -178,21 +204,29 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             control.addWidget(b)
         stack.addLayout(control)
         side, self.details = panel(QVBoxLayout)
-        side.setFixedWidth(265)
+        side.setFixedWidth(276)
         body.addWidget(side)
-        self.details.setSpacing(9)
+        self.details.setSpacing(7)
         self.details.addWidget(label("THEO DÕI  /  TỨC THỜI","label"))
         self.totals = label("0 người  ·  0 cặp","metric")
         self.details.addWidget(self.totals)
         self.performance = label("Chưa có phép đo","muted")
+        self.performance.setWordWrap(True)
         self.details.addWidget(self.performance)
-        self.details.addWidget(label("4 CẶP ƯU TIÊN  /  K · B","label"))
-        self.pair_info = label("Đang chờ dữ liệu")
-        self.pair_info.setMaximumHeight(100)
-        self.details.addWidget(self.pair_info)
-        self.indicator = label("Chưa có điểm mô hình","muted")
+        self.details.addWidget(label("MỨC BẤT THƯỜNG  /  NGƯỠNG","label"))
+        self.threshold_label = label("Điểm: —  ·  Ngưỡng: 50%","muted")
+        self.details.addWidget(self.threshold_label)
+        self.score_bar = label("")
+        self.score_bar.setFixedHeight(16)
+        self.score_bar.setScaledContents(True)
+        self.details.addWidget(self.score_bar)
+        self.indicator = label("Chưa đủ dữ liệu chấm điểm","muted")
         self.indicator.setWordWrap(True)
         self.details.addWidget(self.indicator)
+        self.details.addWidget(label("4 CẶP ƯU TIÊN  /  K · B","label"))
+        self.pair_info = label("Đang chờ dữ liệu")
+        self.pair_info.setMaximumHeight(96)
+        self.details.addWidget(self.pair_info)
         self.details.addStretch()
         self.details.addWidget(label("LỚP HIỂN THỊ","label"))
         self.toggles = {}
@@ -212,7 +246,37 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         self.nav.addStretch()
         self.nav.addWidget(label("●   Chế độ quan sát\n     Chỉ lưu trên máy"))
         self.buttons.button(0).click()
+        self.display_score(None,(),.5)
         self.controls(False)
+
+    def display_score(self,value,key=(),threshold=.5,*,stage="",queued=False,observing=False):
+        thresh_pct = round(threshold*100)
+        if value is None:
+            self.threshold_label.setText(f"Điểm: —  ·  Ngưỡng: {thresh_pct}%")
+            self.indicator.setText("Chưa đủ dữ liệu  ·  Đang theo dõi cặp" if observing else "Chưa đủ dữ liệu chấm điểm")
+            self.indicator.setStyleSheet("color:#55706c;font-weight:600")
+            self.score_bar.setPixmap(_score_bar_pixmap(None,threshold,(160,175,170)))
+            return
+        pct = float(value)*100
+        pair = f"#{key[0]} ↔ #{key[1]}" if len(key)==2 else "Chưa rõ cặp"
+        self.threshold_label.setText(f"Điểm: {pct:.1f}%  ·  Ngưỡng: {thresh_pct}%")
+        if value<threshold:
+            self.indicator.setText(f"{pair}  ·  {pct:.1f}%\nDưới ngưỡng kiểm tra")
+            self.indicator.setStyleSheet("color:#0d7a5f;font-weight:600")
+            self.score_bar.setPixmap(_score_bar_pixmap(value,threshold,(95,122,13)))
+            return
+        if queued or stage in ("RED_CONFIRMED","YELLOW_LOG"):
+            msg = "Đã chuyển vào danh sách xác minh"
+            hex_color,bgr = ("#b44155",(85,65,180)) if stage=="RED_CONFIRMED" else ("#b45b14",(20,91,180))
+        elif stage=="YELLOW_WATCH":
+            msg = "Vượt ngưỡng, đang kiểm tra thêm  ·  Chờ xác minh"
+            hex_color,bgr = "#b45b14",(20,91,180)
+        else:
+            msg = "Có dấu hiệu bất thường, cần xác minh"
+            hex_color,bgr = ("#b44155",(85,65,180)) if value>=max(threshold+.2,.75) else ("#b45b14",(20,91,180))
+        self.indicator.setText(f"{pair}  ·  {pct:.1f}%\n{msg}")
+        self.indicator.setStyleSheet(f"color:{hex_color};font-weight:700")
+        self.score_bar.setPixmap(_score_bar_pixmap(value,threshold,bgr))
 
     def restart_analysis(self):
         if self.path:
@@ -293,9 +357,13 @@ class Window(Review,Metrics,TrainingUI,QWidget):
 
     def open_video(self,path):
         self.pause()
-        if self.stream:
+        if self.stream and hasattr(self.stream,"close"):
             self.stream.close()
+        self.stream = None
         self.source = self.original = None
+        self._source_future = None
+        self.video_info = {}
+        self.step_ms.clear()
         self.previews.clear()
         for photo in self.photos:
             photo.clear()
@@ -306,9 +374,10 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         if key:
             try:
                 model = trials.load_trial(self.vault,key)
+                _warm_model(model)
                 trial = next(r for r in trials.list_trials(self.vault) if r["id"]==key)
                 self.trial_guard = trials.trial_path(self.vault,key),trial["expires"]
-                predict = lambda x:score(x,model)
+                predict = lambda x,m=model:score(x,m)
             except (ValueError,OSError,RuntimeError,StopIteration,KeyError):
                 self.stream = None
                 self.canvas.clear()
@@ -317,25 +386,33 @@ class Window(Review,Metrics,TrainingUI,QWidget):
                 return
         else:
             weights = (None,V2,V3)[self.model_box.currentIndex()]
-            predict = (lambda x:score(x,network(weights))) if weights is not None else score
+            model = network(weights) if weights is not None else network()
+            _warm_model(model)
+            predict = lambda x,m=model:score(x,m)
         self.core = Pipeline(self.fps,predict,fall_enabled=self.fall_toggle.isChecked())
         self.tracker,self.pairs,self.monitor = self.core.tracker,self.core.pairs,self.core.monitor
         self.people, self.ranked = [], []
         self.privacy,self.buffer = Privacy(),Buffer()
         self.safe = np.zeros((384,672,3),np.uint8)
         self.signal = deque(maxlen=120)
-        self.path, self.stream = path, read_video(path,self.fps,portrait_fit=True)
+        self.path = path
+        if Path(path).is_file():
+            self.start_source_hash(Path(path))
+        frames = read_video(path,self.fps,portrait_fit=True,info=self.video_info)
+        self.stream = Buffered(detect_batches(frames,detector(),
+                                              activity=self.core.activity,state=self.core.zoom_state))
         self.canvas.clear()
         self.trace.clear()
         self.count,self.time = 0,0
         self.totals.setText("0 người  ·  0 cặp")
         self.pair_info.setText("Đang chờ dữ liệu")
+        self.display_score(None,(),self.monitor.threshold)
         self.status.setText("Đang nạp video và mô hình…")
         self.controls(False)
         self.busy = True
-        self.step()
+        self.step(warmup=True)
 
-    def step(self):
+    def step(self,warmup=False):
         self.busy = True
         start = perf_counter()
         try:
@@ -344,36 +421,39 @@ class Window(Review,Metrics,TrainingUI,QWidget):
                 if not file.is_file() or (expires is not None and time()>=expires):
                     self.monitor.predict = score
                     raise ValueError("Bản thử đã bị thu hồi hoặc hết hạn. Chọn lại mô hình.")
-            self.time, image = next(self.stream)
+            self.time, image, boxes = next(self.stream)
             self.original = image
+            self.boxes = boxes
             need_mask = self.time+1e-6 >= self.buffer.due or self.toggles["safe"].isChecked()
             pending = self.face_pool.submit(self.privacy.faces,image) if need_mask else None
-            boxes = self.boxes = self.core.detect(detector(),image)
+            self.people,self.ranked,self.events = self.core.step(self.time,boxes)
             if need_mask:
                 self.safe = self.privacy.apply(image,boxes,pending)
             else:
                 self.safe = None
                 # Age the previous masks even if this frame is never recorded.
                 self.privacy.recent.append(np.zeros(image.shape[:2],np.uint8))
-            self.people,self.ranked,self.events = self.core.step(self.time,boxes)
             self.buffer.add(self.time,self.safe,self.people,preview=image)
             self.count = len(self.people)
-            scores = [(s.scores[-1],s.key) for s in [*self.monitor.states.values(),*self.events]
+            scored = [(s.scores[-1],s.key,s.stage) for s in [*self.monitor.states.values(),*self.events]
                       if s.scores and s.scores[-1] is not None]
-            peak,key = max(scores,default=(0,()))
-            if key:
-                self.indicator.setText(f"#{key[0]} ↔ #{key[1]}   ·   {peak:.2f} / 1" +
-                                       ("\nĐang kiểm tra thêm" if peak>=self.monitor.threshold else ""))
+            if scored:
+                peak,key,stage = max(scored,key=lambda item:item[0])
+                self.display_score(peak,key,self.monitor.threshold,stage=stage,
+                                   queued=stage in ("RED_CONFIRMED","YELLOW_LOG"))
             else:
-                self.indicator.setText("Đang quan sát" if self.monitor.states else "Chưa có điểm mô hình")
+                peak = None
+                self.display_score(None,(),self.monitor.threshold,observing=bool(self.monitor.states))
             self.update_review()
             if self.privacy.failed:
                 self.indicator.setText("Lỗi che mặt · Đã chặn ảnh lưu")
+                self.indicator.setStyleSheet("color:#b44155;font-weight:700")
             self.signal.append((max((p.impulse for p in self.ranked),default=0),
                                 peak))
             self.render()
             self.clock.setText(f"{self.time:.2f} s")
-            self.status.setText(f"{self.path.name[:52]}    /    {self.fps} fps    /    Xanh   Xung lực tay     •     Cam   Điểm mô hình")
+            thresh_pct = round(self.monitor.threshold*100)
+            self.status.setText(f"{self.path.name[:44]}  /  Xanh: Xung lực  ·  Cam/Đỏ: Điểm mô hình  ·  Vạch ngang: Ngưỡng {thresh_pct}%")
             self.totals.setText(f"{self.count} người  ·  {len(self.ranked)} cặp")
             details = [
                 f"#{p.key[0]} ↔ #{p.key[1]}    {p.distance:.2f} thân    {p.trigger or '·'}"
@@ -381,7 +461,13 @@ class Window(Review,Metrics,TrainingUI,QWidget):
             self.pair_info.setText("\n".join(details[:4]) or "Chưa có cặp phù hợp")
             self.pair_info.setToolTip("\n".join(details))
             ms = (perf_counter()-start)*1000
-            self.performance.setText(f"{ms:.1f} ms / khung")
+            if not warmup:
+                self.step_ms.append(ms)
+            avg_ms = sum(self.step_ms)/len(self.step_ms) if self.step_ms else ms
+            proc_fps = 1000/max(avg_ms,.1)
+            src_fps = self.video_info.get("source_fps")
+            extra = f"  ·  Nguồn {src_fps:.0f} FPS" if src_fps else ""
+            self.performance.setText(f"Xử lý: {proc_fps:.1f} FPS ({ms:.1f} ms)\nPhân tích: {self.fps} FPS{extra}")
             self.controls(True)
             if self.playing:
                 period = 1000/self.fps/[.5,1,2][self.speed.currentIndex()]
@@ -433,16 +519,22 @@ class Window(Review,Metrics,TrainingUI,QWidget):
                 cv2.line(img,a,b,(40,151,255) if p.trigger else (159,151,97),2,cv2.LINE_AA)
         self.canvas.setPixmap(pixmap(img).scaled(self.canvas.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
         chart = np.full((44,600,3),(245,248,245),np.uint8)
-        for i,(x,score) in enumerate(self.signal):
+        threshold = self.monitor.threshold if hasattr(self,"monitor") else .5
+        ty = int(round(42-40*max(0.,min(1.,threshold))))
+        for x in range(0,600,10):
+            cv2.line(chart,(x,ty),(min(x+5,599),ty),(120,120,210),1)
+        for i,(x,val) in enumerate(self.signal):
             cv2.line(chart,(5*i,43),(5*i,int(42-min(x,8)*5)),(95,128,23),3)
-            if score:
-                cv2.circle(chart,(5*i,int(42-40*score)),2,(36,130,226),-1)
+            if val is not None:
+                over = val>=threshold
+                cv2.circle(chart,(5*i,int(42-40*val)),3 if over else 2,
+                           (85,65,205) if over else (36,130,226),-1)
         self.trace.setPixmap(pixmap(chart))
 
     def closeEvent(self,event):
         self.pause()
         self.stop_training()
-        if self.stream:
+        if self.stream and hasattr(self.stream,"close"):
             self.stream.close()
         self.sweep.stop()
         self.clear_overflow()
@@ -454,4 +546,5 @@ class Window(Review,Metrics,TrainingUI,QWidget):
         if hasattr(self,"buffer"):
             self.buffer.local.clear()
         self.face_pool.shutdown(wait=True,cancel_futures=True)
+        self.hash_pool.shutdown(wait=True,cancel_futures=True)
         super().closeEvent(event)
