@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog,
 
 from .lab import DATA, config
 from .train import REPORT
+from .inference import Monitor
+from .privacy import Privacy,Buffer
 from .pose import Pose, read_video
 from .tracking import Tracker
 from .dyad import Pairs
@@ -155,13 +157,16 @@ class Window(QWidget):
         self.details.addWidget(label("CẶP ƯU TIÊN  /  K · B","label"))
         self.pair_info = label("Đang chờ dữ liệu")
         self.details.addWidget(self.pair_info)
+        self.indicator = label("Chưa có điểm mô hình","muted")
+        self.indicator.setWordWrap(True)
+        self.details.addWidget(self.indicator)
         self.details.addStretch()
         self.details.addWidget(label("LỚP HIỂN THỊ","label"))
         self.toggles = {}
         for key, title in [("bone","Khung xương"),("track","ID tạm thời"),
-                           ("trail","Quỹ đạo"),("box","Khung người"),("pair","Liên kết cặp")]:
+                           ("trail","Quỹ đạo"),("box","Khung người"),("pair","Liên kết cặp"),("safe","Nền đã che mặt")]:
             check = QCheckBox(title)
-            check.setChecked(True)
+            check.setChecked(key!="safe")
             check.toggled.connect(self.render)
             self.toggles[key] = check
             self.details.addWidget(check)
@@ -255,6 +260,8 @@ class Window(QWidget):
             self.stream.close()
         self.tracker, self.pairs = Tracker(self.fps), Pairs()
         self.people, self.ranked = [], []
+        self.monitor,self.privacy,self.buffer = Monitor(),Privacy(),Buffer()
+        self.safe = np.zeros((384,672,3),np.uint8)
         self.signal = deque(maxlen=120)
         self.path, self.stream = path, read_video(path,self.fps)
         self.status.setText("Đang nạp video và mô hình…")
@@ -267,13 +274,24 @@ class Window(QWidget):
         start = perf_counter()
         try:
             self.time, image = next(self.stream)
-            self.people = self.tracker.update(self.time,detector()(image))
+            boxes = detector()(image)
+            self.safe = self.privacy.apply(image,boxes)
+            self.buffer.add(self.time,self.safe)
+            self.people = self.tracker.update(self.time,boxes)
             self.count = len(self.people)
             self.ranked = self.pairs.step(self.time,self.people)
-            self.signal.append(max((p.impulse for p in self.ranked),default=0))
+            self.events = self.monitor.tick(self.time,self.ranked)
+            scores = [s.scores[-1] for s in [*self.monitor.states.values(),*self.events]
+                      if s.scores and s.scores[-1] is not None]
+            self.indicator.setText(f"Điểm cao nhất   {max(scores):.2f} / 1" if scores else
+                                   "Đang quan sát" if self.monitor.states else "Chưa có điểm mô hình")
+            if self.privacy.failed:
+                self.indicator.setText("Lỗi che mặt · Đã ẩn nền")
+            self.signal.append((max((p.impulse for p in self.ranked),default=0),
+                                max(scores,default=0)))
             self.render()
             self.clock.setText(f"{self.time:.2f} s")
-            self.status.setText(f"{self.path.name[:52]}    /    {self.fps} fps    /    Biểu đồ xung lực tay")
+            self.status.setText(f"{self.path.name[:52]}    /    {self.fps} fps    /    Xanh   Xung lực tay     •     Cam   Điểm mô hình")
             self.totals.setText(f"{self.count} người  ·  {len(self.ranked)} cặp")
             self.pair_info.setText("\n".join(
                 f"#{p.key[0]} ↔ #{p.key[1]}    {p.distance:.2f} thân    {p.trigger or '·'}"
@@ -297,6 +315,8 @@ class Window(QWidget):
             return
         img = np.full((384,672,3),(51,44,17),np.uint8)
         show = {k:w.isChecked() for k,w in self.toggles.items()}
+        if show["safe"]:
+            img = self.safe.copy()
         centers = {}
         for p in self.people:
             color = [(156,234,84),(88,190,255),(245,173,148)][p.track%3]
@@ -322,8 +342,10 @@ class Window(QWidget):
                 cv2.line(img,a,b,(40,151,255) if p.trigger else (159,151,97),2,cv2.LINE_AA)
         self.canvas.setPixmap(pixmap(img).scaled(self.canvas.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
         chart = np.full((44,600,3),(245,248,245),np.uint8)
-        for i,x in enumerate(self.signal):
+        for i,(x,score) in enumerate(self.signal):
             cv2.line(chart,(5*i,43),(5*i,int(42-min(x,8)*5)),(95,128,23),3)
+            if score:
+                cv2.circle(chart,(5*i,int(42-40*score)),2,(36,130,226),-1)
         self.trace.setPixmap(pixmap(chart))
 
     def closeEvent(self,event):
