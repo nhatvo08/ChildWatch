@@ -19,6 +19,10 @@ class TrainingTests(unittest.TestCase):
             at = ds["split"]=="test"
             x = torch.from_numpy(ds["x"][at]).cuda()
             m = evaluate(load_model(),x,ds["y"][at],ds["group"][at])
-        self.assertEqual(report["test"],m)
+        from scripts.baseline import BASELINE
+        from src.ingest.manifest import sha
+        reference = json.loads(BASELINE.read_text())
+        self.assertEqual(reference["corpus"],sha(CORPUS))
+        self.assertEqual(reference["test"],m)
         self.assertEqual(report["val"]["scene"]["f1"],
                          max(e["val_f1"] for e in report["history"]))
