@@ -1,0 +1,50 @@
+device:
+  device_id: "orin-nano-demo-01"
+  power_mode_expected: "25W"
+  shadow_mode: false
+camera:
+  id: "CAM-01"
+  name: "Khu vực Giám sát Chính (Demo 1 Cam)"
+  rtsp_local: "rtsp://127.0.0.1:8554/cam1"
+  fps: 12
+  zone_type: "staircase_torso_scale"
+  exclusion_mask: "configs/zones/cam1_mask.json"
+pipeline:
+  input_size: [672, 384]
+  tier0_hibernate_fps: 1
+  tier0_active_fps: 12
+  pose_onnx: "models/onnx/pose_672x384.onnx"
+  pose_trt: "models/trt/pose_672x384_fp16.engine"
+  top_k_pairs: 12
+  dyadgcn_onnx: "models/onnx/dyadgcn_lite.onnx"
+  dyadgcn_trt: "models/trt/dyadgcn_lite_fp16.engine"
+  videomae_small_onnx: "models/onnx/videomae_v2_small.onnx"
+  videomae_small_trt: "models/trt/videomae_v2_small_fp16.engine"
+  tier2b_videomae_small_enabled: true
+  window_sec: 3.2
+  stride_sec: 0.5
+  channels:
+    kinetic_K: true
+    bullying_B: true
+    fall_rule_F: true
+    weapon_W: false
+  co_walking_veto:
+    enabled: true
+    post_observe_sec: 1.5
+    cosine_similarity_min: 0.70
+privacy:
+  audio_enabled: false
+  face_blur_method: "YUNET_MIT_UNION_POSE_HEAD"
+  yunet_onnx: "models/onnx/yunet_mit.onnx"
+  yunet_conf_min: 0.15
+  pose_head_expand_ratio: 0.35
+  keyframes_per_event: 3
+  async_mp4_enabled: true
+  async_mp4_duration_sec: 6
+  auto_purge_days: 30
+ops:
+  heartbeat_interval_sec: 30
+  tamper_check_interval_sec: 10
+  yellow_daily_cap: 15
+  ack_deadline_sec: 60
+  offline_queue_db: "runtime/events_queue.db"

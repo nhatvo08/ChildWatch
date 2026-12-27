@@ -1,0 +1,160 @@
+{
+  "schema_version": "2.0",
+  "last_synced_utc": "2026-12-27T04:08:14Z",
+  "project": {
+    "name": "ChildWatch (SafeCam AI)",
+    "profile": "Full Config A",
+    "version": "2.0.0",
+    "target_edge": "NVIDIA Jetson Orin Nano 8GB Super (25W, headless multi-user.target, SSD M.2 NVMe)"
+  },
+  "guardrails": {
+    "camera_profile": "1 Camera @ 12 FPS (1 FPS hibernate via MediaMTX + NVDEC)",
+    "tier1_pose": "YOLO26s-pose (672x384, 16:9 no-letterbox) + ByteTrack/OC-SORT + DyadTube + Top-12 S_prio",
+    "tier2a": "DyadGCN-Lite (~1.64M params, 3.2s window)",
+    "tier2b": "VideoMAE-v2-Small (ViT-Small ~21.88M params, 16x224x224, Semaphore=1)",
+    "fusion": "Occlusion-Gated Fusion + Temperature Scaling",
+    "tier3": "Co-Walking Veto (1.5s, cosine_similarity >= 0.70) + NORMAL/YELLOW_REVIEW/RED_CONFIRMED",
+    "privacy_blur": "YUNET_MIT_UNION_POSE_HEAD",
+    "auto_purge_days": 30,
+    "audio_enabled": false,
+    "weapon_w_enabled": false,
+    "frontend_serving": "Next.js App Router static export (frontend/out/) served by FastAPI on port 8000"
+  },
+  "api_contract": {
+    "version": "2.0",
+    "rest_endpoints_count": 15,
+    "websocket_endpoints": [
+      "/ws/live"
+    ]
+  },
+  "datasets": [
+    {
+      "id": "rwf2000",
+      "source": "HuggingFace: A1mal/RWF-2000-Dataset",
+      "role": "2,000 CCTV clips (xương sống chính)",
+      "status": "audited_ready"
+    },
+    {
+      "id": "airtlab",
+      "source": "GitHub: airtlab/A-Dataset-for-Automatic-Violence-Detection-in-Videos",
+      "role": "350 clips đùa giỡn vs đánh thật (Hard-Negative Mining)",
+      "status": "audited_ready"
+    },
+    {
+      "id": "surv_fight",
+      "source": "GitHub: sayibet/fight-detection-surv-dataset",
+      "role": "~300 CCTV góc giám sát",
+      "status": "audited_ready"
+    },
+    {
+      "id": "rlvs_clean",
+      "source": "Kaggle: mohamedmustafa/real-life-violence-situations-dataset",
+      "role": "Chọn lọc góc rộng/đời thực (tự bỏ qua sạch nếu thiếu kaggle.json)",
+      "status": "skipped_no_kaggle_token"
+    },
+    {
+      "id": "unidatapro_cross_test",
+      "source": "HuggingFace: UniDataPro/fight-detection-video",
+      "role": "100% giữ riêng làm cross_test ngoài miền",
+      "status": "audited_ready"
+    },
+    {
+      "id": "gmdcsa24_fall",
+      "source": "GitHub: ekramalam/GMDCSA24-A-Dataset-for-Human-Fall-Detection-in-Videos",
+      "role": "Hiệu chuẩn Kênh F té ngã",
+      "status": "audited_ready"
+    }
+  ],
+  "epics": [
+    {
+      "id": "EPIC-00",
+      "prompt": "Prompt 0",
+      "title": "Khôi phục Monorepo, SSOT Docs, Config A & Lõi AI Backend",
+      "owner": "neon high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "Đã nén bản cũ vào _legacy_archive/childwatch_legacy_37b89b7.zip (kiểm 2x PASS), giữ 3 spec Config A, cài đặt .venv đầy đủ, chạy pytest test_core_foundation.py (5/5) + sync_project_state.py --check + session_brief.py PASS 2 lần liên tiếp."
+    },
+    {
+      "id": "EPIC-01",
+      "prompt": "Prompt 1",
+      "title": "Tải 6 bộ CCTV sạch, lọc trùng SHA-256/pHash (0% leakage) & tạo demo clips",
+      "owner": "neon high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "download_all.py (exit 0) + dedup_audit.py PASS 2 lần liên tiếp (exit 0, giống hệt locked_test SHA256 dc5cc9b4...): 2,815 quét -> 2,670 clip sạch (train=1757, val=377, locked_test=377, cross_test=5, fall_calib=154), 0% leakage, 9 clip demo."
+    },
+    {
+      "id": "EPIC-02a",
+      "prompt": "Prompt 2",
+      "title": "Trích Pose Cache (YOLO26s-pose 672x384) & Train Nhánh 2A DyadGCN-Lite",
+      "owner": "neon high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "extract_pose_cache.py (2,516/2,516 .npz, 1,619 pair_hits) + train_2a_dyadgcn.py (35 epochs, 1,488,658 params): best Val F1=0.7115, Recall=0.9184, Precision=0.5806, ROC-AUC=0.6631; kiểm chứng 2 lần PASS."
+    },
+    {
+      "id": "EPIC-02b",
+      "prompt": "Prompt 3",
+      "title": "Train Nhánh 2B VideoMAE-v2-Small + Hard-Negative Mining & Occlusion-Gated Fusion",
+      "owner": "neon high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "VideoMAE-v2-Small (21.88M params, peak VRAM 811.51 MB trên GTX 1650) + HNM (105 hard-neg) + Occlusion-Gated Fusion (khớp trên Val). Locked Test (377 clips): Best-F1 Acc=96.55%, F1=96.64%, P=97.91%, R=95.41%, FPR=2.21%, AUC=0.9888; Low-FPR Acc=95.23%, F1=95.21%, FPR=0.55%; kiểm chứng 2 lần PASS."
+    },
+    {
+      "id": "EPIC-03",
+      "prompt": "Prompt 4",
+      "title": "Xuất 4 file ONNX (opset 17), SHA256SUMS, Parity < 0.01 & run_train_all.ps1",
+      "owner": "neon high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "Xuất đủ 4 ONNX opset 17 vào models/onnx/ (pose 39.6 MB, dyadgcn 5.7 MB, videomae_v2_small 85.8 MB, yunet 0.22 MB) + SHA256SUMS; Parity 100 mẫu thật PASS (dyadgcn max_diff=0.0, videomae max_diff=4e-6, pose mean_px=0.0); --verify-pack PASS 2 lần."
+    },
+    {
+      "id": "EPIC-04a",
+      "prompt": "Prompt 5",
+      "title": "Backend Core: Schema, SQLite Queue, Pipeline 1-Cam & 10 Stream/Event Routes",
+      "owner": "neon high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "pytest -v backend/tests/test_stream_events.py + test_core_foundation.py PASS 2 lần liên tiếp (7/7 -> 13/13); keyframes < 150KB, Async MP4, WS /ws/live, SQLite 30d purge PASS."
+    },
+    {
+      "id": "EPIC-04b",
+      "prompt": "Prompt 6",
+      "title": "Backend Training Studio APIs (job_runner.py + 6 routes /api/v1/training/*)",
+      "owner": "helium high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "pytest -v backend/tests/test_training_api.py (và toàn bộ 13/13 tests) PASS 2 lần liên tiếp (exit 0)."
+    },
+    {
+      "id": "EPIC-05a",
+      "prompt": "Prompt 7",
+      "title": "Frontend Next.js Static Export & Màn hình Vận hành / và /events",
+      "owner": "helium high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "Next.js 15.5.31 typecheck + npm run build PASS 2 lần (0 lỗi TS); test_zero_tech_jargon_in_operator_pages & test_fastapi_serves_all_three_static_pages PASS 2 lần."
+    },
+    {
+      "id": "EPIC-05b",
+      "prompt": "Prompt 8",
+      "title": "Frontend Trang /training Gọn Sạch & Xác nhận Serving qua FastAPI :8000",
+      "owner": "helium high",
+      "status": "done",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "Trang /training build tĩnh ra frontend/out/training/index.html, hiển thị trống trung thực khi chưa có benchmark_results.json, phục vụ HTTP 200 qua FastAPI PASS 2 lần."
+    },
+    {
+      "id": "EPIC-06",
+      "prompt": "Prompt 9",
+      "title": "Kiểm toán E2E, Đóng gói Gọn nhẹ & Triển khai Gate 1 Jetson Orin Nano 8GB 25W",
+      "owner": "neon high",
+      "status": "done",
+      "verification_label": "CHƯA KIỂM CHỨNG TRÊN JETSON",
+      "evidence": "ĐÃ ĐO THẬT trên máy dev (kiểm thử 2 lần PASS): pytest 14/14 (gồm chạy clip thật demo_fight_01 & demo_playful_01 chế độ dual_stream_onnx, 0 từ cấm UI, static serving /, /events/, /training/), npm run build (Next 15.5.31), --verify-pack, package_for_jetson.py tạo runtime/jetson_bundle/childwatch_jetson_runtime.tar.gz + SHA256SUMS, safecam.service. Phần Gate 1 25W/TensorRT/tegrastats trên bo mạch thật: CHƯA KIỂM CHỨNG TRÊN JETSON."
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+[Unit]
+Description=MediaMTX Local RTSP Proxy for ChildWatch (1 Camera Edge)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=safecam
+Group=safecam
+WorkingDirectory=/opt/childwatch-runtime
+EnvironmentFile=/etc/childwatch/childwatch.env
+ExecStart=/usr/local/bin/mediamtx /opt/childwatch-runtime/deploy/jetson/mediamtx.yml
+Restart=always
+RestartSec=3
+MemoryHigh=256M
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+{
+  "camera_id": "CAM-01",
+  "zone_type": "staircase_torso_scale",
+  "exclude_polygons": [],
+  "homography_points": null,
+  "note": "Default empty exclusion mask for 1-camera demo."
+}
