@@ -1,0 +1,592 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Download, Play, RefreshCw, Square } from "lucide-react";
+import {
+  activateTrainingModel,
+  fetchEventsSummary,
+  fetchTrainingDatasets,
+  fetchTrainingJob,
+  fetchTrainingJobs,
+  fetchTrainingModels,
+  getLiveWsUrl,
+  pullTrainingDatasets,
+  startTrainingJob,
+  stopTrainingJob,
+} from "@/lib/api";
+import type {
+  BenchmarkMetricBlock,
+  ComputeDevice,
+  DatasetsListResponse,
+  EventReviewSummary,
+  LiveTelemetryFrame,
+  ModelsListResponse,
+  TrainingJobStatusResponse,
+  TrainingJobType,
+} from "@/lib/types";
+
+const JOB_STEPS: ReadonlyArray<{
+  value: TrainingJobType;
+  label: string;
+  defaultEpochs: number;
+  defaultBatch: number;
+  defaultLr: number;
+  usesEpochs: boolean;
+}> = [
+  { value: "extract_pose", label: "Trích Pose Cache (YOLO26s-pose)", defaultEpochs: 1, defaultBatch: 8, defaultLr: 0.001, usesEpochs: false },
+  { value: "train_2a_dyadgcn", label: "Huấn luyện 2A (DyadGCN-Lite)", defaultEpochs: 30, defaultBatch: 32, defaultLr: 0.001, usesEpochs: true },
+  { value: "train_2b_videomae_small", label: "Huấn luyện 2B (VideoMAE-v2-Small)", defaultEpochs: 15, defaultBatch: 4, defaultLr: 0.0001, usesEpochs: true },
+  { value: "train_fusion", label: "Khớp Fusion & Chấm Test", defaultEpochs: 1, defaultBatch: 4, defaultLr: 0.0001, usesEpochs: false },
+  { value: "export_onnx", label: "Xuất 4 ONNX & Parity", defaultEpochs: 1, defaultBatch: 1, defaultLr: 0.0001, usesEpochs: false },
+];
+
+const JOB_STATUS_LABELS: Record<string, string> = {
+  queued: "Đang xếp hàng",
+  running: "Đang chạy",
+  completed: "Hoàn tất",
+  failed: "Thất bại",
+  stopped: "Đã dừng",
+};
+
+function fmtPct(v?: number | null): string {
+  if (typeof v !== "number" || Number.isNaN(v)) return "—";
+  return `${(v * 100).toFixed(2)}%`;
+}
+
+function fmtNum(v?: number | null, digits = 4): string {
+  if (typeof v !== "number" || Number.isNaN(v)) return "—";
+  return v.toFixed(digits);
+}
+
+function fmtBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function extractBenchmarkRows(
+  benchmark: Record<string, unknown> | null
+): Array<{ name: string; metrics: BenchmarkMetricBlock }> {
+  if (!benchmark) return [];
+  const rows: Array<{ name: string; metrics: BenchmarkMetricBlock }> = [];
+  for (const [splitKey, splitVal] of Object.entries(benchmark)) {
+    if (!splitVal || typeof splitVal !== "object" || Array.isArray(splitVal)) continue;
+    const obj = splitVal as Record<string, unknown>;
+    if ("f1" in obj || "precision" in obj || "recall" in obj || "accuracy" in obj) {
+      rows.push({ name: splitKey, metrics: obj as BenchmarkMetricBlock });
+    } else {
+      for (const [subKey, subVal] of Object.entries(obj)) {
+        if (subVal && typeof subVal === "object" && !Array.isArray(subVal)) {
+          const subObj = subVal as Record<string, unknown>;
+          if ("f1" in subObj || "precision" in subObj || "recall" in subObj || "accuracy" in subObj) {
+            rows.push({ name: `${splitKey} / ${subKey}`, metrics: subObj as BenchmarkMetricBlock });
+          }
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+export function TrainingStudio() {
+  const [datasetsData, setDatasetsData] = useState<DatasetsListResponse | null>(null);
+  const [modelsData, setModelsData] = useState<ModelsListResponse | null>(null);
+  const [reviewSummary, setReviewSummary] = useState<EventReviewSummary | null>(null);
+  const [telemetry, setTelemetry] = useState<LiveTelemetryFrame | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+
+  const [jobType, setJobType] = useState<TrainingJobType>("train_2a_dyadgcn");
+  const [epochs, setEpochs] = useState(30);
+  const [batchSize, setBatchSize] = useState(32);
+  const [lr, setLr] = useState(0.001);
+  const [device, setDevice] = useState<ComputeDevice>("auto");
+
+  const [activeJob, setActiveJob] = useState<TrainingJobStatusResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [ds, md] = await Promise.all([fetchTrainingDatasets(), fetchTrainingModels()]);
+      setDatasetsData(ds);
+      setModelsData(md);
+      const [jobs, revSum] = await Promise.all([
+        fetchTrainingJobs().catch(() => []),
+        fetchEventsSummary().catch(() => null),
+      ]);
+      setReviewSummary(revSum);
+      if (jobs.length > 0) {
+        setActiveJob((prev) => prev ?? jobs[0]);
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Không thể tải dữ liệu huấn luyện.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    let active = true;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let ws: WebSocket | null = null;
+
+    const connect = () => {
+      if (!active) return;
+      try {
+        ws = new WebSocket(getLiveWsUrl());
+        ws.onopen = () => {
+          if (active) setWsConnected(true);
+        };
+        ws.onmessage = (ev) => {
+          if (!active) return;
+          try {
+            setTelemetry(JSON.parse(String(ev.data)) as LiveTelemetryFrame);
+          } catch {
+            // ignore
+          }
+        };
+        ws.onclose = () => {
+          if (!active) return;
+          setWsConnected(false);
+          reconnectTimer = setTimeout(connect, 3000);
+        };
+        ws.onerror = () => {
+          ws?.close();
+        };
+      } catch {
+        if (active) setWsConnected(false);
+      }
+    };
+
+    connect();
+    return () => {
+      active = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeJob || !["queued", "running"].includes(activeJob.status)) return;
+    const timer = setInterval(async () => {
+      try {
+        const updated = await fetchTrainingJob(activeJob.job_id);
+        setActiveJob(updated);
+        if (!["queued", "running"].includes(updated.status)) {
+          void refreshAll();
+        }
+      } catch {
+        // keep polling cleanly
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [activeJob, refreshAll]);
+
+  const handlePullDataset = async (id: string) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const created = await pullTrainingDatasets([id]);
+      const st = await fetchTrainingJob(created.job_id);
+      setActiveJob(st);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Không thể tải bộ dữ liệu.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartJob = async () => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const created = await startTrainingJob({
+        job_type: jobType,
+        epochs,
+        batch_size: batchSize,
+        lr,
+        device,
+      });
+      const st = await fetchTrainingJob(created.job_id);
+      setActiveJob(st);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Không thể khởi chạy tiến trình.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStopJob = async () => {
+    if (!activeJob) return;
+    setBusy(true);
+    try {
+      const st = await stopTrainingJob(activeJob.job_id);
+      setActiveJob(st);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Không thể dừng tiến trình.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleActivateModel = async (modelId: string) => {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await activateTrainingModel(modelId);
+      setFeedback(res.message);
+      await refreshAll();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Không thể kích hoạt model.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSelectJobType = (nextType: TrainingJobType) => {
+    setJobType(nextType);
+    const meta = JOB_STEPS.find((s) => s.value === nextType);
+    if (meta) {
+      setEpochs(meta.defaultEpochs);
+      setBatchSize(meta.defaultBatch);
+      setLr(meta.defaultLr);
+    }
+  };
+
+  const benchmarkRows = extractBenchmarkRows(modelsData?.benchmark ?? null);
+  const isJobActive = Boolean(activeJob && ["queued", "running"].includes(activeJob.status));
+  const currentStepMeta = JOB_STEPS.find((s) => s.value === jobType);
+
+  return (
+    <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border dark:border-graphite-border pb-4">
+        <h1 className="text-xl font-semibold tracking-tight">Training Studio</h1>
+        <button
+          type="button"
+          onClick={() => void refreshAll()}
+          className="h-9 px-3 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface text-xs font-medium inline-flex items-center gap-1.5"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Cập nhật</span>
+        </button>
+      </header>
+
+      {/* Thanh chỉ số thiết bị gọn */}
+      <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+          <p className="text-xs text-cream-muted dark:text-graphite-muted">Trạng thái kết nối</p>
+          <p className="text-sm font-semibold mt-1">{wsConnected ? "Đã kết nối" : "Mất kết nối"}</p>
+        </div>
+        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+          <p className="text-xs text-cream-muted dark:text-graphite-muted">FPS thực đo</p>
+          <p className="text-sm font-semibold mt-1">
+            {telemetry ? telemetry.fps_actual.toFixed(1) : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+          <p className="text-xs text-cream-muted dark:text-graphite-muted">RAM</p>
+          <p className="text-sm font-semibold mt-1">
+            {telemetry
+              ? `${telemetry.device_health.ram_used_mb} / ${telemetry.device_health.ram_total_mb} MB`
+              : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+          <p className="text-xs text-cream-muted dark:text-graphite-muted">Nhiệt độ GPU / SoC</p>
+          <p className="text-sm font-semibold mt-1">
+            {telemetry?.device_health.gpu_temp_c != null
+              ? `${telemetry.device_health.gpu_temp_c.toFixed(1)} °C`
+              : "—"}
+          </p>
+        </div>
+      </section>
+
+      {feedback && (
+        <div className="rounded-lg border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-2.5 text-xs">
+          {feedback}
+        </div>
+      )}
+
+      {/* Bảng 6 bộ CCTV */}
+      <section className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface overflow-hidden">
+        <div className="px-4 py-3 border-b border-cream-border dark:border-graphite-border flex items-center justify-between">
+          <h2 className="text-sm font-semibold">6 Bộ Dữ Liệu CCTV Sạch</h2>
+          <span className="text-xs text-cream-muted dark:text-graphite-muted">
+            {datasetsData?.manifest_present ? "Đã kiểm toán 0% leakage" : "Chưa có manifest"}
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="border-b border-cream-border dark:border-graphite-border text-left text-cream-muted dark:text-graphite-muted">
+              <tr>
+                <th className="py-2.5 px-4 font-medium">Dataset</th>
+                <th className="py-2.5 px-4 font-medium">Trạng thái</th>
+                <th className="py-2.5 px-4 font-medium text-right">Tổng clip</th>
+                <th className="py-2.5 px-4 font-medium text-right">Train</th>
+                <th className="py-2.5 px-4 font-medium text-right">Val</th>
+                <th className="py-2.5 px-4 font-medium text-right">Locked Test</th>
+                <th className="py-2.5 px-4 font-medium text-right">Cross / Fall</th>
+                <th className="py-2.5 px-4 font-medium text-right">Tác vụ</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-cream-border dark:divide-graphite-border">
+              {(datasetsData?.datasets ?? []).map((ds) => (
+                <tr key={ds.id}>
+                  <td className="py-2.5 px-4 font-medium">{ds.name}</td>
+                  <td className="py-2.5 px-4">{ds.status}</td>
+                  <td className="py-2.5 px-4 text-right">{ds.clip_count}</td>
+                  <td className="py-2.5 px-4 text-right">{ds.splits.train}</td>
+                  <td className="py-2.5 px-4 text-right">{ds.splits.val}</td>
+                  <td className="py-2.5 px-4 text-right">{ds.splits.locked_test}</td>
+                  <td className="py-2.5 px-4 text-right">
+                    {ds.splits.cross_test + ds.splits.fall_calib}
+                  </td>
+                  <td className="py-2.5 px-4 text-right">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handlePullDataset(ds.id)}
+                      className="px-2.5 py-1 rounded-md border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas inline-flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Tải</span>
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Điều khiển chạy huấn luyện */}
+      <section className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">Điều Khiển Huấn Luyện</h2>
+          {reviewSummary && (
+            <span className="text-xs text-cream-muted dark:text-graphite-muted">
+              Nhãn giám thị cục bộ: Xác nhận {reviewSummary.confirmed_violence} · Đùa giỡn{" "}
+              {reviewSummary.playful} · Báo nhầm {reviewSummary.false_positive}
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div className="md:col-span-4 space-y-1">
+            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Bước</label>
+            <select
+              value={jobType}
+              disabled={isJobActive}
+              onChange={(e) => handleSelectJobType(e.target.value as TrainingJobType)}
+              className="w-full h-9 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas px-2.5 text-xs disabled:opacity-60"
+            >
+              {JOB_STEPS.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-2 space-y-1">
+            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Epochs</label>
+            <input
+              type="number"
+              min={1}
+              max={200}
+              disabled={isJobActive || !currentStepMeta?.usesEpochs}
+              value={epochs}
+              onChange={(e) => setEpochs(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full h-9 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas px-2.5 text-xs disabled:opacity-50"
+            />
+          </div>
+          <div className="md:col-span-2 space-y-1">
+            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Batch</label>
+            <input
+              type="number"
+              min={1}
+              max={128}
+              disabled={isJobActive}
+              value={batchSize}
+              onChange={(e) => setBatchSize(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full h-9 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas px-2.5 text-xs disabled:opacity-50"
+            />
+          </div>
+          <div className="md:col-span-2 space-y-1">
+            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Device</label>
+            <select
+              value={device}
+              disabled={isJobActive}
+              onChange={(e) => setDevice(e.target.value as ComputeDevice)}
+              className="w-full h-9 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas px-2.5 text-xs disabled:opacity-50"
+            >
+              <option value="auto">auto</option>
+              <option value="cuda">cuda</option>
+              <option value="cpu">cpu</option>
+            </select>
+          </div>
+          <div className="md:col-span-2 flex gap-2">
+            <button
+              type="button"
+              disabled={busy || isJobActive}
+              onClick={() => void handleStartJob()}
+              className="flex-1 h-9 rounded-lg bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-50"
+            >
+              <Play className="w-3 h-3" />
+              <span>{isJobActive ? "Đang chạy" : "Chạy"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy || !isJobActive}
+              onClick={() => void handleStopJob()}
+              title="Dừng tiến trình đang chạy"
+              className="h-9 px-3 rounded-lg border border-rose-700/40 bg-rose-900/10 text-rose-900 dark:bg-rose-500/20 dark:text-rose-200 text-xs font-medium inline-flex items-center justify-center disabled:opacity-40"
+            >
+              <Square className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {activeJob && (
+          <div className="space-y-3 pt-2 border-t border-cream-border dark:border-graphite-border">
+            <div className="flex items-center justify-between text-xs">
+              <span>
+                {activeJob.job_id} · {JOB_STATUS_LABELS[activeJob.status] ?? activeJob.status}
+                {activeJob.exit_code !== null ? ` (exit ${activeJob.exit_code})` : ""}
+              </span>
+              <span>{Math.round(activeJob.progress * 100)}%</span>
+            </div>
+            <div className="h-2 rounded-full bg-cream-canvas dark:bg-graphite-canvas overflow-hidden">
+              <div
+                className="h-full bg-cream-ink dark:bg-graphite-ink transition-all"
+                style={{ width: `${Math.round(activeJob.progress * 100)}%` }}
+              />
+            </div>
+
+            {activeJob.epoch_metrics.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="text-left text-cream-muted dark:text-graphite-muted border-b border-cream-border dark:border-graphite-border">
+                    <tr>
+                      <th className="py-1.5 pr-3">Epoch</th>
+                      <th className="py-1.5 pr-3">Train Loss</th>
+                      <th className="py-1.5 pr-3">Val Loss</th>
+                      <th className="py-1.5 pr-3">Val F1</th>
+                      <th className="py-1.5 pr-3">Precision</th>
+                      <th className="py-1.5 pr-3">Recall</th>
+                      <th className="py-1.5">FPR</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeJob.epoch_metrics.slice(-8).map((m) => (
+                      <tr key={m.epoch}>
+                        <td className="py-1 pr-3">{m.epoch}</td>
+                        <td className="py-1 pr-3">{fmtNum(m.train_loss)}</td>
+                        <td className="py-1 pr-3">{fmtNum(m.val_loss)}</td>
+                        <td className="py-1 pr-3">{fmtPct(m.val_f1)}</td>
+                        <td className="py-1 pr-3">{fmtPct(m.val_precision)}</td>
+                        <td className="py-1 pr-3">{fmtPct(m.val_recall)}</td>
+                        <td className="py-1">{fmtPct(m.val_fpr)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <pre className="rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas p-3 text-[11px] max-h-40 overflow-y-auto whitespace-pre-wrap">
+              {activeJob.tail_logs.slice(-20).join("\n") || "Chưa có log."}
+            </pre>
+          </div>
+        )}
+      </section>
+
+      {/* Kết quả kiểm định & Danh sách Model */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-7 rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface overflow-hidden">
+          <div className="px-4 py-3 border-b border-cream-border dark:border-graphite-border">
+            <h2 className="text-sm font-semibold">Chỉ Số Kiểm Định (Benchmark Thực Đo)</h2>
+          </div>
+          {!modelsData?.benchmark_available || benchmarkRows.length === 0 ? (
+            <div className="py-12 text-center text-sm text-cream-muted dark:text-graphite-muted">
+              Chưa có số liệu đo
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="border-b border-cream-border dark:border-graphite-border text-left text-cream-muted dark:text-graphite-muted">
+                  <tr>
+                    <th className="py-2.5 px-4">Tập / Nhánh</th>
+                    <th className="py-2.5 px-3 text-right">F1</th>
+                    <th className="py-2.5 px-3 text-right">Precision</th>
+                    <th className="py-2.5 px-3 text-right">Recall</th>
+                    <th className="py-2.5 px-3 text-right">FPR</th>
+                    <th className="py-2.5 px-3 text-right">ROC-AUC</th>
+                    <th className="py-2.5 px-4 text-right">CM [TN,FP / FN,TP]</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-cream-border dark:divide-graphite-border">
+                  {benchmarkRows.map(({ name, metrics }) => {
+                    const cm = metrics.confusion_matrix;
+                    const cmText =
+                      Array.isArray(cm) && cm.length === 2
+                        ? `[${cm[0]?.join(",")} / ${cm[1]?.join(",")}]`
+                        : "—";
+                    return (
+                      <tr key={name}>
+                        <td className="py-2.5 px-4 font-medium">{name}</td>
+                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.f1)}</td>
+                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.precision)}</td>
+                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.recall)}</td>
+                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.fpr)}</td>
+                        <td className="py-2.5 px-3 text-right">{fmtNum(metrics.roc_auc)}</td>
+                        <td className="py-2.5 px-4 text-right font-mono">{cmText}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="lg:col-span-5 rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface overflow-hidden">
+          <div className="px-4 py-3 border-b border-cream-border dark:border-graphite-border flex items-center justify-between">
+            <h2 className="text-sm font-semibold">Model Cục Bộ</h2>
+            <span className="text-xs text-cream-muted dark:text-graphite-muted">
+              Active: {modelsData?.active_model_id ?? "—"}
+            </span>
+          </div>
+          {!modelsData || modelsData.models.length === 0 ? (
+            <div className="py-12 text-center text-sm text-cream-muted dark:text-graphite-muted">
+              Chưa có tệp model cục bộ
+            </div>
+          ) : (
+            <div className="divide-y divide-cream-border dark:divide-graphite-border">
+              {modelsData.models.map((m) => (
+                <div
+                  key={m.model_id}
+                  className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{m.name}</p>
+                    <p className="text-cream-muted dark:text-graphite-muted">
+                      {m.kind.toUpperCase()} · {fmtBytes(m.size_bytes)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy || m.active}
+                    onClick={() => void handleActivateModel(m.model_id)}
+                    className="px-2.5 py-1 rounded-md border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas font-medium shrink-0 disabled:opacity-50"
+                  >
+                    {m.active ? "Đang chạy" : "Kích hoạt"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

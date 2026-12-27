@@ -1,1 +1,0 @@
-"""ChildWatch PC scripts."""

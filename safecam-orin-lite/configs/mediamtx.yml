@@ -1,3 +1,0 @@
-# No remote source in PC mode. Configure one input per approved camera on Orin.
-rtspAddress: 127.0.0.1:8554
-paths: {}

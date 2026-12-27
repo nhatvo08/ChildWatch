@@ -1,0 +1,12 @@
+{
+  "version": "1.0",
+  "hooks": {
+    "SessionStart": [
+      {
+        "name": "childwatch-session-brief",
+        "command": "python .agents/scripts/session_brief.py",
+        "description": "In tóm tắt trạng thái SSOT của dự án ChildWatch (Full Config A) ở đầu phiên."
+      }
+    ]
+  }
+}

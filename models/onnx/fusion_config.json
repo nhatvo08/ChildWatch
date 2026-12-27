@@ -1,0 +1,13 @@
+{
+  "schema_version": "2.0",
+  "method": "occlusion_gated_fusion_temperature_scaling",
+  "alpha": 0.15,
+  "beta": 0.85,
+  "occlusion_slope": 0.329,
+  "temperature": 1.011,
+  "best_f1_threshold": 0.64,
+  "low_fpr_threshold": 0.86,
+  "yellow_threshold": 0.52,
+  "red_threshold": 0.86,
+  "fitted_on": "val"
+}
