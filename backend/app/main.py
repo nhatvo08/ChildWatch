@@ -188,6 +188,8 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
             "weapon_channel_enabled": config.pipeline.channels.weapon_W,
             "tier2b_videomae_small_enabled": config.pipeline.tier2b_videomae_small_enabled,
             "pipeline_mode": worker.backend.mode,
+            "ort_providers": worker.backend._ort_provider_names,
+            "nvdec_active": worker._nvdec_active,
             "models": models,
             "inference_pack_ready": {"onnx": ready_onnx, "trt": ready_trt},
             "notifications": notifier.get_status(),

@@ -7,6 +7,8 @@ import type {
   EventReviewSummary,
   ModelActivateResponse,
   ModelsListResponse,
+  NotificationStatusResponse,
+  NotificationTestResponse,
   SampleClipInfo,
   SampleListResponse,
   StreamStartRequest,
@@ -174,5 +176,15 @@ export function activateTrainingModel(modelId: string): Promise<ModelActivateRes
   return requestJson<ModelActivateResponse>("/api/v1/training/models/activate", {
     method: "POST",
     body: JSON.stringify({ model_id: modelId }),
+  });
+}
+
+export function fetchNotificationStatus(): Promise<NotificationStatusResponse> {
+  return requestJson<NotificationStatusResponse>("/api/v1/notifications/status");
+}
+
+export function sendTestNotification(): Promise<NotificationTestResponse> {
+  return requestJson<NotificationTestResponse>("/api/v1/notifications/test", {
+    method: "POST",
   });
 }

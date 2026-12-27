@@ -154,15 +154,19 @@ class AlertNotifier:
         except ValueError:
             return False
 
-    def _public_events_url(self) -> str | None:
+    def _public_base_url(self) -> str | None:
         base = self._get("CHILDWATCH_PUBLIC_URL").rstrip("/")
         if not base:
             return None
         try:
             validate_outbound_url(base)
-            return f"{base}/events/"
+            return base
         except ValueError:
             return None
+
+    def _public_events_url(self) -> str | None:
+        base = self._public_base_url()
+        return f"{base}/events/" if base else None
 
     def get_status(self) -> dict[str, Any]:
         """Return safe boolean channel status (NEVER leaks tokens or private URLs)."""
@@ -247,24 +251,53 @@ class AlertNotifier:
         except Exception:
             return NotificationDeliveryResult("telegram", False, "Không kết nối được tới Telegram.")
 
-    def _send_ntfy(self, title: str, text: str, urgent: bool = False) -> NotificationDeliveryResult:
+    def _build_ntfy_headers(
+        self,
+        title: str,
+        urgent: bool = False,
+        event: EventRecord | None = None,
+    ) -> dict[str, str]:
+        """Build RFC-safe ASCII headers for LAN/Cloud ntfy push (with blurred keyframe Attach)."""
+        headers: dict[str, str] = {
+            "Title": title.encode("ascii", errors="ignore").decode("ascii") or "ChildWatch Alert",
+            "Priority": "high" if urgent else "default",
+            "Tags": "rotating_light" if urgent else "bell",
+            "Content-Type": "text/plain; charset=utf-8",
+        }
+        base_url = self._public_base_url()
+        events_url = self._public_events_url()
+        if events_url:
+            headers["Click"] = events_url
+            headers["Actions"] = f"view, Xem su kien, {events_url}"
+        # On 100% LAN ntfy, attach the already-blurred keyframe URL so Android/iOS shows it on lock screen.
+        if (
+            event is not None
+            and base_url
+            and not self._get("CHILDWATCH_AUTH_TOKEN")
+            and event.privacy.keyframes
+        ):
+            kf0 = event.privacy.keyframes[0]
+            if kf0.startswith("/api/v1/events/"):
+                headers["Attach"] = f"{base_url}{kf0}"
+                headers["Filename"] = f"{event.event_id}_blurred.jpg"
+        token = self._get("CHILDWATCH_NTFY_TOKEN")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    def _send_ntfy(
+        self,
+        title: str,
+        text: str,
+        urgent: bool = False,
+        event: EventRecord | None = None,
+    ) -> NotificationDeliveryResult:
         raw_url = self._get("CHILDWATCH_NTFY_URL")
         if not raw_url:
             return NotificationDeliveryResult("ntfy", False, "Chưa cấu hình ntfy.")
         try:
             url = validate_outbound_url(raw_url)
-            headers: dict[str, str] = {
-                "Title": title.encode("ascii", errors="ignore").decode("ascii") or "ChildWatch Alert",
-                "Priority": "high" if urgent else "default",
-                "Tags": "rotating_light" if urgent else "bell",
-                "Content-Type": "text/plain; charset=utf-8",
-            }
-            link = self._public_events_url()
-            if link:
-                headers["Click"] = link
-            token = self._get("CHILDWATCH_NTFY_TOKEN")
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
+            headers = self._build_ntfy_headers(title=title, urgent=urgent, event=event)
             req = urllib.request.Request(
                 url,
                 data=text.encode("utf-8"),
@@ -316,7 +349,12 @@ class AlertNotifier:
         if self.telegram_enabled:
             results.append(self._send_telegram(text, blurred_keyframe_path=blurred_keyframe_path))
         if self.ntfy_enabled:
-            results.append(self._send_ntfy("ChildWatch - Can xac minh", text, urgent=urgent))
+            ntfy_title = (
+                "ChildWatch - Can kiem tra camera"
+                if event.event_kind == "tamper"
+                else "ChildWatch - Can xac minh"
+            )
+            results.append(self._send_ntfy(ntfy_title, text, urgent=urgent, event=event))
         if self.webhook_enabled:
             payload = {
                 "type": "childwatch.alert",

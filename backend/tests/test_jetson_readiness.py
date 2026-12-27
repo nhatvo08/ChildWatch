@@ -8,8 +8,13 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app.ai.pipeline import decode_pose_onnx, mask_source_uri
-from backend.app.core.config import get_repo_root
+from backend.app.ai.pipeline import (
+    CameraPipelineWorker,
+    build_nvdec_gstreamer_pipeline,
+    decode_pose_onnx,
+    mask_source_uri,
+)
+from backend.app.core.config import get_repo_root, get_settings
 from backend.app.core.db import EventDatabase
 from backend.app.core.models import (
     EventPrivacy,
@@ -179,11 +184,80 @@ def test_jetson_deploy_pack_files_complete() -> None:
         root / "deploy" / "jetson" / "mediamtx.yml",
         root / "deploy" / "jetson" / "02_build_trt_engines.sh",
         root / "deploy" / "jetson" / "install_jetson.sh",
+        root / "deploy" / "jetson" / "verify_jetson_live.sh",
+        root / "deploy" / "jetson" / "requirements-jetson.txt",
         root / "deploy" / "jetson" / "env.example",
         root / "deploy" / "jetson" / "README.md",
+        root / "deploy" / "jetson" / "ntfy" / "server.yml",
+        root / "deploy" / "jetson" / "systemd" / "ntfy.service",
         root / "deploy" / "jetson" / "systemd" / "mediamtx.service",
         root / "deploy" / "jetson" / "systemd" / "safecam.service",
         root / "frontend" / "public" / "manifest.webmanifest",
     ]
     for path in expected:
         assert path.is_file(), f"Missing required Jetson/PWA deployment file: {path}"
+
+    pyproject_text = (root / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'requires-python = ">=3.10"' in pyproject_text
+    assert "platform_machine != 'aarch64'" in pyproject_text
+
+
+def test_nvdec_gstreamer_pipeline_and_injection_guard() -> None:
+    pipe = build_nvdec_gstreamer_pipeline("rtsp://127.0.0.1:8554/cam1", width=672, height=384)
+    assert "nvv4l2decoder" in pipe
+    assert "width=672,height=384" in pipe
+    assert "protocols=tcp" in pipe
+
+    for bad_uri in (
+        "http://127.0.0.1:8554/cam1",
+        "rtsp://127.0.0.1:8554/cam1 ! fakesink",
+        "rtsp://127.0.0.1:8554/cam1\n! sh",
+    ):
+        with pytest.raises(ValueError):
+            build_nvdec_gstreamer_pipeline(bad_uri)
+
+
+def test_lan_ntfy_attaches_blurred_keyframe_and_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHILDWATCH_PUBLIC_URL", "http://192.168.1.100:8000")
+    monkeypatch.setenv("CHILDWATCH_NTFY_URL", "http://127.0.0.1:8090/childwatch-cam01")
+    monkeypatch.delenv("CHILDWATCH_AUTH_TOKEN", raising=False)
+
+    notifier = AlertNotifier()
+    ev = _make_sample_event("EVT-20261228-CAM01-0001", level="RED_CONFIRMED")
+    ev.privacy.keyframes = ["/api/v1/events/EVT-20261228-CAM01-0001/keyframe/0"]
+
+    headers = notifier._build_ntfy_headers("ChildWatch - Can xac minh", urgent=True, event=ev)
+    assert headers["Priority"] == "high"
+    assert headers["Click"] == "http://192.168.1.100:8000/events/"
+    assert "http://192.168.1.100:8000/events/" in headers["Actions"]
+    assert headers["Attach"] == "http://192.168.1.100:8000/api/v1/events/EVT-20261228-CAM01-0001/keyframe/0"
+    assert headers["Filename"] == "EVT-20261228-CAM01-0001_blurred.jpg"
+
+
+def test_tamper_offline_60s_emits_event_with_cooldown(tmp_path: Path) -> None:
+    cfg, paths, mask = get_settings()
+    db = EventDatabase(db_path=tmp_path / "tamper.db", media_root=tmp_path / "events")
+    worker = CameraPipelineWorker(config=cfg, paths=paths, zone_mask=mask, db=db)
+
+    # First unhealthy mark starts timer (no event yet)
+    worker._maybe_emit_tamper_alert(100.0, tamper_ok=False)
+    assert db.count_events() == 0
+
+    # At +59s: still below 60s threshold
+    worker._maybe_emit_tamper_alert(159.0, tamper_ok=False)
+    assert db.count_events() == 0
+
+    # At +61s: emits 1 tamper event
+    worker._maybe_emit_tamper_alert(161.0, tamper_ok=False)
+    assert db.count_events() == 1
+    events = db.list_events(limit=5)
+    assert events[0].event_kind == "tamper"
+    assert events[0].level == "YELLOW_REVIEW"
+
+    # At +120s (within 15-min cooldown): must NOT spam duplicate
+    worker._maybe_emit_tamper_alert(220.0, tamper_ok=False)
+    assert db.count_events() == 1
+
+    # Recovery resets tamper timer
+    worker._maybe_emit_tamper_alert(230.0, tamper_ok=True)
+    assert worker._tamper_bad_since is None

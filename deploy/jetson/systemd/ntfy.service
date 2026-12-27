@@ -1,0 +1,22 @@
+[Unit]
+Description=ChildWatch Self-Hosted ntfy LAN Push Server (Port 8090)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=safecam
+Group=safecam
+WorkingDirectory=/opt/childwatch-runtime
+ExecStart=/usr/local/bin/ntfy serve --config /etc/childwatch/ntfy-server.yml
+Restart=always
+RestartSec=3
+MemoryHigh=128M
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

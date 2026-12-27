@@ -1,16 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Download, Play, RefreshCw, Square } from "lucide-react";
+import { Bell, Download, Play, RefreshCw, Square } from "lucide-react";
 import {
   activateTrainingModel,
   fetchEventsSummary,
+  fetchNotificationStatus,
   fetchTrainingDatasets,
   fetchTrainingJob,
   fetchTrainingJobs,
   fetchTrainingModels,
   getLiveWsUrl,
   pullTrainingDatasets,
+  sendTestNotification,
   startTrainingJob,
   stopTrainingJob,
 } from "@/lib/api";
@@ -21,6 +23,7 @@ import type {
   EventReviewSummary,
   LiveTelemetryFrame,
   ModelsListResponse,
+  NotificationStatusResponse,
   TrainingJobStatusResponse,
   TrainingJobType,
 } from "@/lib/types";
@@ -91,6 +94,8 @@ export function TrainingStudio() {
   const [datasetsData, setDatasetsData] = useState<DatasetsListResponse | null>(null);
   const [modelsData, setModelsData] = useState<ModelsListResponse | null>(null);
   const [reviewSummary, setReviewSummary] = useState<EventReviewSummary | null>(null);
+  const [notifStatus, setNotifStatus] = useState<NotificationStatusResponse | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
   const [telemetry, setTelemetry] = useState<LiveTelemetryFrame | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
@@ -109,11 +114,13 @@ export function TrainingStudio() {
       const [ds, md] = await Promise.all([fetchTrainingDatasets(), fetchTrainingModels()]);
       setDatasetsData(ds);
       setModelsData(md);
-      const [jobs, revSum] = await Promise.all([
+      const [jobs, revSum, nStatus] = await Promise.all([
         fetchTrainingJobs().catch(() => []),
         fetchEventsSummary().catch(() => null),
+        fetchNotificationStatus().catch(() => null),
       ]);
       setReviewSummary(revSum);
+      setNotifStatus(nStatus);
       if (jobs.length > 0) {
         setActiveJob((prev) => prev ?? jobs[0]);
       }
@@ -587,6 +594,58 @@ export function TrainingStudio() {
           )}
         </section>
       </div>
+      <section className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Bell className="w-4 h-4" />
+            <h2 className="text-sm font-semibold">Kênh Đẩy Cảnh Báo Thiết Bị (LAN ntfy / Telegram / Webhook)</h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-cream-muted dark:text-graphite-muted">
+            <span>
+              ntfy LAN: <strong>{notifStatus?.channels.ntfy ? "Đã bật" : "Chưa cấu hình"}</strong>
+            </span>
+            <span>·</span>
+            <span>
+              Telegram: <strong>{notifStatus?.channels.telegram ? "Đã bật" : "Tắt"}</strong>
+            </span>
+            <span>·</span>
+            <span>
+              Webhook: <strong>{notifStatus?.channels.webhook ? "Đã bật" : "Tắt"}</strong>
+            </span>
+            <span>·</span>
+            <span>
+              Link LAN: <strong>{notifStatus?.public_url_configured ? "Sẵn sàng" : "Chưa đặt"}</strong>
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={notifBusy || !notifStatus || notifStatus.enabled_count === 0}
+          onClick={async () => {
+            setNotifBusy(true);
+            setFeedback(null);
+            try {
+              const res = await sendTestNotification();
+              if (res.sent_count === 0) {
+                setFeedback("Chưa có kênh đẩy cảnh báo nào được bật trong /etc/childwatch/childwatch.env.");
+              } else {
+                const summaryText = res.results
+                  .map((r) => `${r.channel}: ${r.ok ? "OK" : r.detail}`)
+                  .join(" | ");
+                setFeedback(`Kết quả gửi tin nhắn thử — ${summaryText}`);
+              }
+            } catch (err) {
+              setFeedback(err instanceof Error ? err.message : "Không thể gửi tin nhắn thử.");
+            } finally {
+              setNotifBusy(false);
+            }
+          }}
+          className="h-9 px-3.5 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+        >
+          <Bell className="w-3.5 h-3.5" />
+          <span>{notifBusy ? "Đang gửi..." : "Gửi tin nhắn thử"}</span>
+        </button>
+      </section>
     </div>
   );
 }

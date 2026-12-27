@@ -10,7 +10,7 @@
 - **Camera & FPS:** 1 Camera @ 12 FPS (1 FPS hibernate via MediaMTX + NVDEC)
 - **Dual-Stream bắt buộc:** `YOLO26s-pose (672x384, 16:9 no-letterbox) + ByteTrack/OC-SORT + DyadTube + Top-12 S_prio` → `DyadGCN-Lite (~1.64M params, 3.2s window)` + `VideoMAE-v2-Small (ViT-Small ~21.88M params, 16x224x224, Semaphore=1)`
 - **Bảo vệ quyền riêng tư:** `YUNET_MIT_UNION_POSE_HEAD`, tự xóa sau `30` ngày, `audio_enabled=False`, `weapon_W=False`
-- **Lần đồng bộ SSOT cuối:** `2026-12-27T04:08:14Z`
+- **Lần đồng bộ SSOT cuối:** `2026-12-27T17:35:23Z`
 - **Kiểm toán từ cấm (5 file lõi):** `PASS (0 vi phạm)`
 
 ## 2. Tiến Độ Các EPIC (Nguồn: `docs/project_manifest.json`)

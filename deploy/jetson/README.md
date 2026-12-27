@@ -1,46 +1,45 @@
-# Triển Khai Jetson Orin Nano 8GB Super (25W) + Camera IP + Thông Báo Về Điện Thoại & Máy Tính
+# Triển Khai Jetson Orin Nano Super (8GB, JetPack 6) + Camera IP + Thông Báo 100% Nội Bộ LAN (`ntfy` + PWA)
 
-> **Trạng thái hiện tại:** `CHƯA KIỂM CHỨNG TRÊN JETSON` — toàn bộ mã nguồn runtime, bộ đóng gói, script cài đặt, tự kết nối lại RTSP, PWA cài trên điện thoại/PC và 3 kênh đẩy cảnh báo đã được kiểm thử trên máy phát triển, sẵn sàng triển khai trên bo mạch Jetson Orin Nano 8GB Super 25W.
+> **Trạng thái hiện tại:** `CHƯA KIỂM CHỨNG TRÊN JETSON` — toàn bộ mã nguồn runtime, bộ đóng gói, tự kết nối lại RTSP, NVDEC GStreamer, TensorRT FP16 disk cache, cảnh báo mất camera `>= 60s`, máy chủ `ntfy` 100% nội bộ LAN và PWA điện thoại/PC đã kiểm thử 2 vòng trên máy phát triển, sẵn sàng nạp lên **NVIDIA Jetson Orin Nano Super Developer Kit**.
 
 ---
 
-## 1. Kiến Trúc Kết Nối Thực Tế (Jetson ↔ Camera ↔ Máy Tính / Điện Thoại)
+## 1. Kiến Trúc Chạy 24/7 — 100% Nội Bộ LAN (Không Cần Internet)
 
 ```text
-[Camera IP RTSP / PoE]
-        │ (RTSP TCP H.264/H.265)
+[Camera IP PoE — H.264 720p @ 12–15 FPS, tắt âm thanh]
+        │ (RTSP TCP)
         ▼
-[Jetson Orin Nano 8GB Super 25W — NVMe SSD, Headless]
-  ├── mediamtx.service      (Proxy nội bộ rtsp://127.0.0.1:8554/cam1)
-  └── safecam.service       (FastAPI :8000 + Dual-Stream ONNX/TRT + Double Face Blur)
+[Jetson Orin Nano Super 8GB — JetPack 6.1/6.2, SSD NVMe, 25W/MAXN Super, Headless]
+  ├── mediamtx.service (:8554) ──► Proxy nội bộ rtsp://127.0.0.1:8554/cam1
+  ├── ntfy.service     (:8090) ──► Máy chủ Push Notification 100% nội bộ LAN
+  └── safecam.service  (:8000) ──► FastAPI + 4 ONNX (TensorRT FP16 Cache) + Double Face Blur + SQLite 30 ngày
         │
-        ├── 1) Web App / PWA (:8000) ──► Máy tính phòng giám thị & Điện thoại (Wi-Fi LAN / Tailscale)
-        │      • Xem trực tiếp mờ mặt + Chuông báo + Thông báo trình duyệt
-        │      • Cài lên màn hình chính điện thoại/PC như App độc lập (manifest.webmanifest)
+        ├──► Điện thoại Android / iOS (App ntfy miễn phí kết nối http://<IP-Jetson>:8090)
+        │      • Khóa màn hình vẫn nổ chuông ngay (< 2s) + hiển thị ảnh mờ mặt < 150 KB
+        │      • Chạm thông báo mở thẳng trang Xác minh (/events/) xem clip 6s mờ mặt
         │
-        ├── 2) ntfy Push (On-Premise LAN hoặc Cloud) ──► App ntfy trên Android / iOS / PC (khóa màn hình vẫn nổ chuông)
-        ├── 3) Telegram Bot ───────────────────────────► Điện thoại / PC (kèm ảnh mờ mặt < 150 KB trong < 2s)
-        └── 4) Webhook JSON (HMAC-SHA256) ─────────────► App trường học riêng (FCM/APNs, Zalo OA relay, Home Assistant)
+        └──► Máy tính phòng giám thị & Điện thoại (Web / PWA http://<IP-Jetson>:8000/)
+               • Xem trực tiếp mờ mặt + Chuông báo trực tiếp + Tách riêng Chờ xác minh & Lịch sử đã xác nhận
 ```
 
 ---
 
-## 2. Yêu Cầu Phần Cứng & Hệ Điều Hành Trên Jetson (Config A)
+## 2. Chuẩn Bị Phần Cứng (NVIDIA Jetson Orin Nano Super Developer Kit)
 
-- **Thiết bị:** NVIDIA Jetson Orin Nano 8GB Super ở chế độ **25W** (`sudo nvpmodel -m 2` + `sudo jetson_clocks`).
-- **Lưu trữ:** Boot OS, `/opt/childwatch-runtime`, SQLite và log hoàn toàn trên **SSD M.2 NVMe** (không chạy trên microSD).
-- **Chế độ hệ thống:** Headless (`sudo systemctl set-default multi-user.target`) để giữ RAM khả dụng `< 5.5 GB / 8 GB`.
-- **Thời gian & Nguồn:** Pin RTC + `chrony` NTP (`chronyc tracking`, sai lệch `<= 100 ms`), **UPS 1000VA** chống tắt đột ngột.
-- **Lưu ý codec:** Orin Nano có `NVDEC` (giải mã phần cứng RTSP) nhưng **không có `NVENC`** → hệ thống tự dùng `ffmpeg` CPU nền ưu tiên thấp (`os.nice(15)`) nén clip MP4 6s không chặn AI.
-- **KHÔNG cài Node.js và KHÔNG cần PyTorch/Ultralytics trên Jetson:**
-  - Giao diện Web/PWA đã được xuất tĩnh vào `frontend/out/` và do FastAPI phục vụ trực tiếp ở cổng `8000`.
-  - Cả 4 model (`pose_672x384.onnx`, `dyadgcn_lite.onnx`, `videomae_v2_small.onnx`, `yunet_mit.onnx`) chạy trực tiếp qua **ONNXRuntime GPU / TensorRT + OpenCV**.
+1. **Lưu trữ bắt buộc:** Gắn **SSD M.2 NVMe** (`>= 128 GB`) và flash **JetPack 6.1 / 6.2** (Ubuntu 22.04, Python 3.10) lên NVMe — không chạy OS/SQLite trên microSD.
+2. **Chế độ công suất & làm mát:** Bật `25W` hoặc `MAXN Super` (`sudo nvpmodel -m 2 && sudo jetson_clocks`) và chuyển chế độ không màn hình (`sudo systemctl set-default multi-user.target`) để giữ RAM `< 5.5 GB / 8 GB`.
+3. **Đồng hồ & Nguồn:** Gắn **Pin RTC CR1220**, chạy `chrony` NTP (`offset <= 100 ms`), cấp nguồn qua **UPS 1000VA**.
+4. **Camera IP:** Cắm cáp mạng Ethernet/PoE, gán **IP tĩnh** (ví dụ `192.168.1.50`), bật luồng RTSP **H.264 `1280×720` @ `12–15 FPS`**, **tắt micro/âm thanh**.
+5. **KHÔNG cài Node.js, KHÔNG cài PyTorch/Ultralytics trên Jetson:**
+   - Giao diện Web/PWA đã xuất tĩnh trong `frontend/out/`.
+   - Cả 4 model (`pose_672x384.onnx`, `dyadgcn_lite.onnx`, `videomae_v2_small.onnx`, `yunet_mit.onnx`) chạy trực tiếp qua `onnxruntime-gpu` (`TensorrtExecutionProvider` FP16 + cache trên NVMe `models/trt/ort_cache/`).
 
 ---
 
-## 3. Đóng Gói Từ Máy Phát Triển & Cài Đặt Lên Jetson
+## 3. Đóng Gói Trên Máy Phát Triển & Cài Lên Jetson Orin Nano Super
 
-### Bước 1 — Đóng gói sạch trên máy phát triển
+### Bước 1 — Tạo gói runtime gọn nhẹ trên máy phát triển
 ```powershell
 python deploy/jetson/package_for_jetson.py
 # Tạo:
@@ -52,7 +51,7 @@ python deploy/jetson/package_for_jetson.py
 ```bash
 scp runtime/jetson_bundle/childwatch_jetson_runtime.tar.gz runtime/jetson_bundle/SHA256SUMS user@<jetson-ip>:/tmp/
 
-# Trên Jetson:
+# Đăng nhập SSH vào Jetson:
 cd /tmp && sha256sum -c SHA256SUMS
 sudo mkdir -p /opt/childwatch-runtime
 sudo tar -xzf childwatch_jetson_runtime.tar.gz --strip-components=1 -C /opt/childwatch-runtime
@@ -60,80 +59,66 @@ cd /opt/childwatch-runtime
 sudo bash deploy/jetson/install_jetson.sh
 ```
 
-> **Tăng tốc GPU trên JetPack 6:** Cài bánh xe `onnxruntime-gpu` tương ứng bản JetPack 6 của NVIDIA vào `/opt/childwatch-runtime/.venv` (xem Jetson AI Lab / NVIDIA PyPI index cho `aarch64`), sau đó khởi động lại `safecam.service`.
+### Bước 3 — Cài `onnxruntime-gpu` cho JetPack 6 (chỉ chạy 1 lần)
+```bash
+# Ví dụ JetPack 6.1/6.2 (CUDA 12.6 — kiểm tra phiên bản đúng trên https://pypi.jetson-ai-lab.io):
+sudo -u safecam /opt/childwatch-runtime/.venv/bin/pip install --no-cache-dir \
+  onnxruntime-gpu --index-url https://pypi.jetson-ai-lab.io/jp6/cu126
+```
 
 ---
 
-## 4. Kết Nối Camera IP Thực Tế (RTSP)
+## 4. Cấu Hình Camera IP & Máy Chủ `ntfy` 100% Nội Bộ LAN
 
-1. Đặt IP tĩnh cho Camera IP trên router trường học (ví dụ `192.168.1.50`), bật luồng phụ/chính H.264 độ phân giải `1280×720` @ `12–15 FPS` để nhẹ băng thông và tối ưu cho `672×384`.
-2. Mở tệp cấu hình bí mật trên Jetson (quyền `640`, không bao giờ đẩy lên Git):
+1. Gán IP tĩnh cho Jetson trên router trường (ví dụ `192.168.1.100`).
+2. Chỉnh tệp cấu hình dịch vụ:
    ```bash
    sudo nano /etc/childwatch/childwatch.env
    ```
-3. Điền địa chỉ RTSP của camera vào `SAFECAM_CAMERA_RTSP`:
-   - Hikvision: `rtsp://admin:<mat_khau>@192.168.1.50:554/Streaming/Channels/101`
-   - Dahua / Imou: `rtsp://admin:<mat_khau>@192.168.1.50:554/cam/realmonitor?channel=1&subtype=0`
-   - TP-Link Tapo: `rtsp://<user>:<mat_khau>@192.168.1.50:554/stream1`
-4. Khởi chạy dịch vụ (tự bật giám sát khi Jetson khởi động & tự kết nối lại nếu camera mất điện/rớt mạng):
-   ```bash
-   sudo systemctl restart mediamtx.service safecam.service
-   sudo systemctl status mediamtx.service safecam.service
-   ```
-
----
-
-## 5. Cấu Hình Đẩy Thông Báo Về Máy Tính & Điện Thoại
-
-Hệ thống đã tích hợp sẵn **4 lớp thông báo** (chỉ gửi ảnh đã làm mờ khuôn mặt `< 150 KB` và thông điệp trung lập *"Cần xác minh"*, tuân thủ Nghị định 13/2023 & Luật 91/2025):
-
-### Cách 1 — Cài trực tiếp App trên Điện thoại & Máy tính (PWA nội bộ, không cần App Store)
-- Trên máy tính phòng giám thị hoặc điện thoại cùng mạng Wi-Fi trường, mở `http://<jetson-ip>:8000/`.
-- **Trên Chrome / Edge (PC & Android):** bấm biểu tượng **"Cài đặt ứng dụng" / "Thêm vào màn hình chính"**.
-- **Trên iPhone (Safari):** bấm nút **Chia sẻ (Share) → Thêm vào MH chính**.
-- Bấm nút **"Bật chuông báo"** ở góc trên màn hình Giám sát để phát chuông và bật thông báo khi có tình huống cần xác minh.
-
-### Cách 2 — Đẩy thông báo kể cả khi tắt màn hình điện thoại qua **Telegram Bot** (nhanh nhất, < 2 giây, kèm ảnh mờ mặt)
-1. Tạo bot bằng `@BotFather` trên Telegram để lấy `BOT_TOKEN` và tạo nhóm giáo viên lấy `CHAT_ID`.
-2. Điền vào `/etc/childwatch/childwatch.env`:
+   Điền 2 dòng quan trọng nhất:
    ```env
-   CHILDWATCH_PUBLIC_URL=http://<jetson-ip>:8000
-   CHILDWATCH_TELEGRAM_BOT_TOKEN=123456:ABC...
-   CHILDWATCH_TELEGRAM_CHAT_ID=-1001234567890
+   SAFECAM_CAMERA_RTSP=rtsp://admin:<mat_khau>@192.168.1.50:554/Streaming/Channels/101
+   CHILDWATCH_PUBLIC_URL=http://192.168.1.100:8000
+   CHILDWATCH_NTFY_URL=http://127.0.0.1:8090/childwatch-cam01
+   CHILDWATCH_JETSON_NVDEC=true
    ```
-3. Khởi động lại `safecam.service` và bấm kiểm tra:
+3. Cập nhật `base-url` trong `/etc/childwatch/ntfy-server.yml`:
    ```bash
-   curl -X POST http://127.0.0.1:8000/api/v1/notifications/test
+   sudo sed -i 's|http://127.0.0.1:8090|http://192.168.1.100:8090|g' /etc/childwatch/ntfy-server.yml
+   ```
+4. Khởi chạy cả 3 dịch vụ & kiểm tra trực tiếp:
+   ```bash
+   sudo systemctl restart ntfy.service mediamtx.service safecam.service
+   sudo bash /opt/childwatch-runtime/deploy/jetson/verify_jetson_live.sh
    ```
 
-### Cách 3 — Đẩy thông báo **100% On-Premise trên mạng LAN** bằng **ntfy** (không ra Internet)
-- Cài `ntfy` ngay trên Jetson (cổng `8090`) và cài app **ntfy** trên điện thoại Android/iOS của giáo viên, đăng ký topic nội bộ.
-- Điền vào `/etc/childwatch/childwatch.env`:
-  ```env
-  CHILDWATCH_NTFY_URL=http://127.0.0.1:8090/childwatch-cam01
-  ```
+---
 
-### Cách 4 — Kết nối App di động riêng của trường / Zalo OA / Home Assistant qua **Webhook JSON**
-- Điền `CHILDWATCH_WEBHOOK_URL` và `CHILDWATCH_WEBHOOK_SECRET` trong `/etc/childwatch/childwatch.env`.
-- Mỗi cảnh báo gửi JSON kèm chữ ký xác thực `X-ChildWatch-Signature: sha256=...` để máy chủ app di động (FCM/APNs) xác minh và bắn Push Notification.
+## 5. Kết Nối Điện Thoại & Máy Tính (100% LAN, Không Cần Internet)
+
+### A. Trên Điện Thoại Android / iOS (Nhận cảnh báo kể cả khi tắt màn hình)
+1. Kết nối điện thoại vào Wi-Fi nội bộ trường học (cùng mạng LAN với Jetson).
+2. Cài ứng dụng miễn phí **ntfy** (Google Play / App Store).
+3. Mở **ntfy** → bấm **`+`** → tích chọn **"Sử dụng máy chủ khác (Use another server)"**:
+   - **Server URL:** `http://192.168.1.100:8090`
+   - **Topic name:** `childwatch-cam01`
+   - Bấm **Subscribe** (cho phép quyền Thông báo / không giới hạn pin nền).
+4. **Kiểm tra ngay:** Vào `http://192.168.1.100:8000/training/` trên máy tính và bấm **"Gửi tin nhắn thử"** (hoặc chạy `curl -X POST http://127.0.0.1:8000/api/v1/notifications/test`). Điện thoại sẽ đổ chuông ngay lập tức!
+5. *(Khuyên dùng thêm)* Mở `http://192.168.1.100:8000/` bằng Chrome/Safari trên điện thoại → **Thêm vào màn hình chính (PWA)** để xem lại video mờ mặt & xác nhận sự kiện chỉ với 1 chạm.
+
+### B. Trên Máy Tính Phòng Giám Thị (Windows / Mac / Linux)
+- Mở trình duyệt tới `http://192.168.1.100:8000/` → bấm biểu tượng **Cài đặt ứng dụng (PWA)** trên thanh địa chỉ và bấm nút **"Bật chuông báo"** ở góc trên màn hình Giám sát.
+- Hoặc mở thêm tab `http://192.168.1.100:8090/childwatch-cam01` để nhận thông báo đẩy `ntfy` ngay trên máy tính.
+
+> **Lưu ý khi cần xem từ mạng 4G bên ngoài trường:** Không mở Port Forwarding cổng `8000` hay `8090` ra Internet; hãy cài **Tailscale VPN** trên Jetson và điện thoại được cấp quyền.
 
 ---
 
-## 6. Truy Cập Từ Xa An Toàn (Không Mở Port 8000 Ra Internet!)
+## 6. Cổng Nghiệm Thu Gate 1 Trên Bo Mạch Jetson Thật (`tegrastats`)
 
-Tuyệt đối **không mở Port Forwarding cổng 8000 trực tiếp ra Internet**. Nếu giáo viên/ban giám hiệu cần xem từ điện thoại 4G bên ngoài trường:
-1. Cài **Tailscale** (hoặc **WireGuard VPN**) trên Jetson và trên điện thoại/máy tính được cấp quyền.
-2. Bật `Tailscale Serve` (`HTTPS` tự động) để trình duyệt di động hỗ trợ đầy đủ Web Notification và cài PWA mượt mà.
-3. Đặt thêm `CHILDWATCH_AUTH_TOKEN` (chuỗi ngẫu nhiên >= 32 ký tự) trong `/etc/childwatch/childwatch.env` nếu muốn yêu cầu mã xác thực cho toàn bộ API.
-
----
-
-## 7. Cổng Nghiệm Thu Gate 1 Trên Bo Mạch Jetson Thật (`tegrastats`)
-
-Theo dõi bằng `sudo tegrastats --interval 1000` khi chạy 1 Camera @ 12 FPS liên tục:
-- **RAM hệ thống (`tegrastats`):** `< 5.5 GB / 8 GB`.
-- **Nhiệt độ SoC (`tegrastats`):** `< 80°C`.
-- **Fast-Path cảnh báo:** 3 keyframes mờ mặt `< 150 KB` qua `/ws/live` đạt `p95 <= 3.0s`.
-- **Tỷ lệ che mặt (Double Face Blur):** `>= 95%` (fail-closed khi detector lỗi).
-- **Chịu lỗi camera:** rút cáp mạng camera 10s rồi cắm lại → tự khôi phục luồng trong `<= 5s`.
-- **Tự xóa 30 ngày:** kiểm tra tiến trình tự dọn định kỳ mỗi 6 giờ và dung lượng SQLite `runtime/events_queue.db`.
+Theo dõi `sudo tegrastats --interval 1000` liên tục 24 giờ ở chế độ 1 Camera @ 12 FPS:
+- **RAM (`tegrastats`):** `< 5.5 GB / 8 GB`, không tăng dần qua đêm.
+- **Nhiệt độ SoC:** `< 80°C`.
+- **Khởi động lại dịch vụ sau lần build cache đầu tiên:** `< 10 giây` (nhờ `models/trt/ort_cache/`).
+- **Cảnh báo Fast-Path:** điện thoại nhận đẩy `ntfy` + ảnh mờ mặt `< 150 KB` trong `<= 3.0s`.
+- **Chịu lỗi camera:** rút dây mạng camera `>= 60s` → điện thoại nhận báo *"Cần kiểm tra tín hiệu camera"*; cắm lại → tự kết nối lại `<= 5s`.

@@ -1,0 +1,12 @@
+# Runtime Python dependencies for NVIDIA Jetson Orin Nano Super (JetPack 6.1/6.2, Ubuntu 22.04, Python 3.10+)
+# Excludes CPU-only onnxruntime, PyTorch, Ultralytics, and imageio-ffmpeg (uses system /usr/bin/ffmpeg).
+# Install NVIDIA's Jetson wheel for onnxruntime-gpu separately from Jetson AI Lab / NVIDIA index.
+
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+pyyaml>=6.0.2
+numpy>=1.26.0,<2.3.0
+opencv-python-headless>=4.10.0
+psutil>=6.0.0
+python-multipart>=0.0.12

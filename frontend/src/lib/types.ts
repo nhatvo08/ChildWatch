@@ -238,3 +238,23 @@ export interface ModelActivateResponse {
   reloaded: boolean;
   message: string;
 }
+
+export interface NotificationStatusResponse {
+  channels: {
+    telegram: boolean;
+    ntfy: boolean;
+    webhook: boolean;
+  };
+  enabled_count: number;
+  public_url_configured: boolean;
+  privacy_mode: string;
+}
+
+export interface NotificationTestResponse {
+  sent_count: number;
+  results: Array<{
+    channel: string;
+    ok: boolean;
+    detail: string;
+  }>;
+}

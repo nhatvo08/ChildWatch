@@ -66,6 +66,19 @@ def mask_source_uri(uri: str) -> str:
     return RTSP_CRED_RE.sub(r"\1\2:***@", uri.strip())
 
 
+def build_nvdec_gstreamer_pipeline(rtsp_uri: str, width: int = 672, height: int = 384) -> str:
+    """Build a Jetson hardware NVDEC GStreamer pipeline for RTSP TCP H.264 ingestion."""
+    safe_uri = rtsp_uri.strip()
+    if not RTSP_SCHEME_RE.match(safe_uri) or any(ch in safe_uri for ch in ('"', "'", "!", "\n", "\r")):
+        raise ValueError("Unsafe RTSP URI for GStreamer pipeline.")
+    return (
+        f"rtspsrc location={safe_uri} protocols=tcp latency=100 drop-on-latency=true ! "
+        "rtph264depay ! h264parse ! nvv4l2decoder ! "
+        f"nvvidconv ! video/x-raw,width={int(width)},height={int(height)},format=BGRx ! "
+        "videoconvert ! video/x-raw,format=BGR ! appsink drop=1 sync=false max-buffers=1"
+    )
+
+
 def decode_pose_onnx(
     raw_output: np.ndarray,
     frame_w: int,
@@ -190,6 +203,9 @@ def _encode_mp4_worker(
         if ffmpeg_exe:
             cmd = [
                 ffmpeg_exe,
+                "-hide_banner",
+                "-loglevel",
+                "error",
                 "-y",
                 "-f",
                 "rawvideo",
@@ -208,6 +224,8 @@ def _encode_mp4_worker(
                 "libx264",
                 "-preset",
                 "ultrafast",
+                "-threads",
+                "2",
                 "-crf",
                 "26",
                 "-pix_fmt",
@@ -219,7 +237,7 @@ def _encode_mp4_worker(
             popen_kwargs: dict[str, Any] = {
                 "stdin": subprocess.PIPE,
                 "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.PIPE,
+                "stderr": subprocess.DEVNULL,
             }
             if os.name == "nt":
                 popen_kwargs["creationflags"] = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
@@ -370,7 +388,8 @@ class _ModelBackend:
         self._tier2b_cache_lock = threading.Lock()
         self._tier2b_scores: dict[tuple[int, int], float] = {}
 
-        self._ort_providers: list[str] = ["CPUExecutionProvider"]
+        self._ort_providers: list[Any] = ["CPUExecutionProvider"]
+        self._ort_provider_names: list[str] = ["CPUExecutionProvider"]
         self._pose_lock = threading.Lock()
         self._pose_yolo: Any | None = None
         self._pose_device: str = "cpu"
@@ -396,33 +415,57 @@ class _ModelBackend:
 
             avail = ort.get_available_providers()
             if "TensorrtExecutionProvider" in avail:
+                trt_cache_dir = self.paths.models_trt_dir / "ort_cache"
+                trt_cache_dir.mkdir(parents=True, exist_ok=True)
+                trt_opts: dict[str, Any] = {
+                    "trt_fp16_enable": True,
+                    "trt_engine_cache_enable": True,
+                    "trt_engine_cache_path": str(trt_cache_dir),
+                    "trt_max_workspace_size": str(1024 * 1024 * 1024),
+                }
                 self._ort_providers = [
-                    "TensorrtExecutionProvider",
+                    ("TensorrtExecutionProvider", trt_opts),
+                    "CUDAExecutionProvider",
+                    "CPUExecutionProvider",
+                ]
+                self._ort_provider_names = [
+                    "TensorrtExecutionProvider(FP16+Cache)",
                     "CUDAExecutionProvider",
                     "CPUExecutionProvider",
                 ]
                 has_ort_cuda = True
             elif "CUDAExecutionProvider" in avail:
                 self._ort_providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                self._ort_provider_names = ["CUDAExecutionProvider", "CPUExecutionProvider"]
                 has_ort_cuda = True
             else:
                 self._ort_providers = ["CPUExecutionProvider"]
+                self._ort_provider_names = ["CPUExecutionProvider"]
 
             sess_opts = ort.SessionOptions()
             sess_opts.intra_op_num_threads = 2
             sess_opts.inter_op_num_threads = 1
 
+            def _create_ort_session(model_file: Path) -> Any:
+                try:
+                    return ort.InferenceSession(
+                        str(model_file), sess_options=sess_opts, providers=self._ort_providers
+                    )
+                except Exception:
+                    fallback = [
+                        p[0] if isinstance(p, tuple) else p for p in self._ort_providers
+                    ]
+                    return ort.InferenceSession(
+                        str(model_file), sess_options=sess_opts, providers=fallback
+                    )
+
             dyad_path = resolve_safe_path(self.config.pipeline.dyadgcn_onnx, self.paths.repo_root)
             if dyad_path.is_file():
-                self._dyad_ort = ort.InferenceSession(
-                    str(dyad_path), sess_options=sess_opts, providers=self._ort_providers
-                )
+                self._dyad_ort = _create_ort_session(dyad_path)
 
             vmae_path = resolve_safe_path(self.config.pipeline.videomae_small_onnx, self.paths.repo_root)
             if vmae_path.is_file():
-                self._vmae_ort = ort.InferenceSession(
-                    str(vmae_path), sess_options=sess_opts, providers=self._ort_providers
-                )
+                self._vmae_ort = _create_ort_session(vmae_path)
         except Exception:
             self._dyad_ort = None
             self._vmae_ort = None
@@ -457,9 +500,17 @@ class _ModelBackend:
                 sess_opts = ort.SessionOptions()
                 sess_opts.intra_op_num_threads = 2
                 sess_opts.inter_op_num_threads = 1
-                self._pose_ort = ort.InferenceSession(
-                    str(pose_onnx), sess_options=sess_opts, providers=self._ort_providers
-                )
+                try:
+                    self._pose_ort = ort.InferenceSession(
+                        str(pose_onnx), sess_options=sess_opts, providers=self._ort_providers
+                    )
+                except Exception:
+                    fallback = [
+                        p[0] if isinstance(p, tuple) else p for p in self._ort_providers
+                    ]
+                    self._pose_ort = ort.InferenceSession(
+                        str(pose_onnx), sess_options=sess_opts, providers=fallback
+                    )
             except Exception:
                 self._pose_ort = None
 
@@ -769,7 +820,10 @@ class CameraPipelineWorker:
         self._tamper_ok: bool = True
         self._latest_event: EventRecord | None = None
         self._last_event_time: float = 0.0
+        self._tamper_bad_since: float | None = None
+        self._last_tamper_alert_time: float = 0.0
         self._event_seq: int = 0
+        self._nvdec_active: bool = False
 
         # Rolling ring buffers for Fast-Path 3 keyframes + 6s Async MP4
         max_ring = max(12, int(config.camera.fps * config.privacy.async_mp4_duration_sec))
@@ -1043,9 +1097,21 @@ class CameraPipelineWorker:
             self.notifier.notify_event_async(record, kf0_path if kf0_path.is_file() else None)
         return record
 
-    @staticmethod
-    def _open_capture(capture_target: int | str, source_type: StreamSourceType) -> cv2.VideoCapture:
+    def _open_capture(self, capture_target: int | str, source_type: StreamSourceType) -> cv2.VideoCapture:
+        self._nvdec_active = False
         if source_type == "rtsp":
+            use_nvdec = os.environ.get("CHILDWATCH_JETSON_NVDEC", "").strip().lower() in ("1", "true", "yes")
+            if use_nvdec:
+                try:
+                    tw, th = self.config.pipeline.input_size
+                    gst_pipe = build_nvdec_gstreamer_pipeline(str(capture_target), tw, th)
+                    cap_gst = cv2.VideoCapture(gst_pipe, cv2.CAP_GSTREAMER)
+                    if cap_gst.isOpened():
+                        self._nvdec_active = True
+                        return cap_gst
+                    cap_gst.release()
+                except Exception:
+                    pass
             os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
             cap = cv2.VideoCapture(str(capture_target), cv2.CAP_FFMPEG)
             if not cap.isOpened():
@@ -1059,6 +1125,33 @@ class CameraPipelineWorker:
             except Exception:
                 pass
         return cap
+
+    def _maybe_emit_tamper_alert(self, now_sec: float, tamper_ok: bool) -> None:
+        """Emit a tamper event + push notification if camera stays offline/covered >= 60s."""
+        if tamper_ok:
+            self._tamper_bad_since = None
+            return
+        if self._tamper_bad_since is None:
+            self._tamper_bad_since = now_sec
+            return
+        threshold_sec = float(os.environ.get("CHILDWATCH_TAMPER_ALERT_SEC", "60.0"))
+        cooldown_sec = 900.0  # 15 minutes anti-spam cooldown
+        if (now_sec - self._tamper_bad_since) >= threshold_sec and (
+            self._last_tamper_alert_time == 0.0 or (now_sec - self._last_tamper_alert_time) >= cooldown_sec
+        ):
+            self._last_tamper_alert_time = now_sec
+            self._emit_event(
+                level="YELLOW_REVIEW",
+                event_kind="tamper",
+                scores=EventScores(
+                    dyad_gcn=0.0,
+                    videomae_small=0.0,
+                    fusion_score=0.0,
+                    co_walking_veto=False,
+                ),
+                face_blurred_ratio=1.0,
+                onset_iso=utc_now_iso(),
+            )
 
     def _run_loop(
         self,
@@ -1105,6 +1198,7 @@ class CameraPipelineWorker:
                             self._latest_jpeg = self._make_placeholder_jpeg(
                                 "Dang ket noi lai camera..."
                             )
+                        self._maybe_emit_tamper_alert(time.monotonic(), tamper_ok=False)
                         cap.release()
                         if self._stop_event.wait(timeout=reconnect_backoff):
                             break
@@ -1120,6 +1214,7 @@ class CameraPipelineWorker:
                     reconnect_backoff = 1.0
                     with self._lock:
                         self._tamper_ok = True
+                    self._maybe_emit_tamper_alert(time.monotonic(), tamper_ok=True)
 
                 frame = cv2.resize(raw_frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
                 # On the very first frame, push a YuNet-blurred preview immediately so UI never stalls during warmup
@@ -1138,6 +1233,8 @@ class CameraPipelineWorker:
                     last_tamper_check = now_sec
                     with self._lock:
                         self._tamper_ok = tamper_ok
+                    if source_type != "video_file":
+                        self._maybe_emit_tamper_alert(now_sec, tamper_ok=tamper_ok)
 
                 # Motion energy for hibernate <-> active gating & smoke fallback
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)

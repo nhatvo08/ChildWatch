@@ -1,7 +1,7 @@
 [Unit]
 Description=ChildWatch (SafeCam AI - Full Config A) FastAPI + Edge AI Service
-After=network-online.target mediamtx.service
-Wants=network-online.target mediamtx.service
+After=network-online.target mediamtx.service ntfy.service
+Wants=network-online.target mediamtx.service ntfy.service
 
 [Service]
 Type=simple
@@ -14,6 +14,7 @@ Environment=CHILDWATCH_CONFIG=configs/config.orin_nano_1cam.yaml
 Environment=CHILDWATCH_AUTOSTART_CAMERA=true
 Environment=CHILDWATCH_AUTOSTART_SOURCE_TYPE=rtsp
 Environment=CHILDWATCH_AUTOSTART_SOURCE_URI=rtsp://127.0.0.1:8554/cam1
+Environment=CHILDWATCH_JETSON_NVDEC=true
 EnvironmentFile=-/etc/childwatch/childwatch.env
 ExecStart=/opt/childwatch-runtime/.venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --workers 1
 Restart=always
