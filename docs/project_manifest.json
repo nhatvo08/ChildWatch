@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "last_synced_utc": "2026-12-27T17:35:23Z",
+  "last_synced_utc": "2026-12-28T07:54:31Z",
   "project": {
     "name": "ChildWatch (SafeCam AI)",
     "profile": "Full Config A",
@@ -9,7 +9,7 @@
   },
   "guardrails": {
     "camera_profile": "1 Camera @ 12 FPS (1 FPS hibernate via MediaMTX + NVDEC)",
-    "tier1_pose": "YOLO26s-pose (672x384, 16:9 no-letterbox) + ByteTrack/OC-SORT + DyadTube + Top-12 S_prio",
+    "tier1_pose": "YOLO26s-pose (672x384, 16:9 no-letterbox) + IoU tracking + DyadTube + Top-12 S_prio",
     "tier2a": "DyadGCN-Lite (~1.64M params, 3.2s window)",
     "tier2b": "VideoMAE-v2-Small (ViT-Small ~21.88M params, 16x224x224, Semaphore=1)",
     "fusion": "Occlusion-Gated Fusion + Temperature Scaling",
@@ -22,7 +22,7 @@
   },
   "api_contract": {
     "version": "2.0",
-    "rest_endpoints_count": 15,
+    "rest_endpoints_count": 41,
     "websocket_endpoints": [
       "/ws/live"
     ]
@@ -155,6 +155,15 @@
       "status": "done",
       "verification_label": "CHƯA KIỂM CHỨNG TRÊN JETSON",
       "evidence": "ĐÃ ĐO THẬT trên máy dev (kiểm thử 2 lần PASS): pytest 14/14 (gồm chạy clip thật demo_fight_01 & demo_playful_01 chế độ dual_stream_onnx, 0 từ cấm UI, static serving /, /events/, /training/), npm run build (Next 15.5.31), --verify-pack, package_for_jetson.py tạo runtime/jetson_bundle/childwatch_jetson_runtime.tar.gz + SHA256SUMS, safecam.service. Phần Gate 1 25W/TensorRT/tegrastats trên bo mạch thật: CHƯA KIỂM CHỨNG TRÊN JETSON."
+    },
+    {
+      "id": "EPIC-07",
+      "prompt": "ChildWatch v2",
+      "title": "Vận hành một camera, tài khoản, phân ca, báo cáo BGH và học gợi ý có duyệt",
+      "owner": "neon high",
+      "status": "in_progress",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "Windows, commit 1a5caa9. pytest -v backend/tests 34/34 × 3, typecheck và Next build × 3, 5 trang ở 3 kích thước, verify-pack và gói Jetson × 3, mã thoát 0. Phát trọn 3 clip × 3 vòng, còn 2/3 phiếu vàng nhầm ở clip đùa giỡn. Xem docs/KIEM_THU_1CAM.md. CHƯA KIỂM CHỨNG TRÊN JETSON. Chưa có dữ liệu theo dõi 7 và 14 ngày tại trường."
     }
   ]
 }

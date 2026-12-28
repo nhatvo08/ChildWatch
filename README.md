@@ -2,16 +2,22 @@
 
 Hệ thống giám sát phát hiện bạo lực, bắt nạt góc khuất và té ngã theo thời gian thực cho **1 Camera chủ lực @ 12 FPS**, thiết kế cho **NVIDIA Jetson Orin Nano 8GB Super (25W)**, xử lý 100% On-Premise kèm bảo vệ quyền riêng tư **Double Face Blur** (`YuNet MIT ∪ Pose Head Box`).
 
+## Trạng thái bản thử một camera
+
+Xem [đặc tả chức năng](docs/DAC_TA_BO_SUNG_1CAM.md), [biên bản kiểm thử](docs/KIEM_THU_1CAM.md), [hợp đồng API](docs/API_CONTRACT.md) và [hướng dẫn Jetson](deploy/jetson/README.md). Bản này dành cho bàn thử. Còn báo vàng nhầm khi đùa giỡn và thiếu bằng chứng vận hành trên thiết bị.
+
+Dùng `/` để giám sát, `/events/` để nhận và xử lý, `/accounts/` để phân quyền, `/reports/` để xem báo cáo BGH và xếp lịch. Tại `/training/` quản trị viên có thể cấu hình góc camera, quyền học và đối chiếu bản gợi ý. Mặc định dùng bộ nhận diện ban đầu. Môi trường trường học cần cấu hình HTTPS và tài khoản theo hướng dẫn triển khai.
+
 ## Kiến Trúc Cốt Lõi (Full Config A)
 
 - **Tầng 0 (Ingest & Sức khỏe):** MediaMTX + NVDEC (`1 FPS` nghỉ ↔ `12 FPS` hoạt động), Tamper Detection `<= 60s`, Heartbeat `30s`.
-- **Tầng 1 (Pose & Tracking):** `YOLO26s-pose` (`672×384`, 16:9 không letterbox) + `ByteTrack/OC-SORT` + `DyadTube(min_id, max_id)` + chuẩn hóa `Homography / Torso-Scale` + Top-12 cặp ưu tiên `S_prio`.
+- **Tầng 1 (Pose & Tracking):** `YOLO26s-pose` (`672×384`, 16:9 không letterbox) + theo dõi IoU + `DyadTube(min_id, max_id)` + chuẩn hóa `Homography / Torso-Scale` + Top-12 cặp ưu tiên `S_prio`.
 - **Tầng 2 (Dual-Stream bắt buộc):**
   - Nhánh 2A: `DyadGCN-Lite` (~1.64M params, cửa sổ 3.2s).
   - Nhánh 2B: `VideoMAE-v2-Small` (`ViT-Small`, ~21.88M params, `16×224×224`, `Semaphore=1`).
   - Hợp nhất: **Occlusion-Gated Fusion** + Temperature Scaling.
 - **Tầng 3 (Hậu kiểm & Cảnh báo):** `Co-Walking Veto` (1.5s, cosine similarity `>= 0.70`), 3 mức cảnh báo (`NORMAL`, `YELLOW_REVIEW`, `RED_CONFIRMED`), kênh `weapon_W: false`, không thu âm mặc định.
-- **Fast-Path & Lưu trữ:** Gửi 3 keyframes mờ mặt `< 150 KB` qua `/ws/live` trong `<= 3.0s`; nén clip MP4 6s bất đồng bộ trên tiến trình nền hạ ưu tiên CPU; hàng đợi SQLite `runtime/events_queue.db` tự xóa sau 30 ngày.
+- **Fast-Path & Lưu trữ:** Cung cấp liên kết đến 3 ảnh mờ mặt `< 150 KB` qua `/ws/live` với mục tiêu `<= 3.0s`; nén clip MP4 6s bất đồng bộ trên tiến trình nền hạ ưu tiên CPU; hàng đợi SQLite `runtime/events_queue.db` tự xóa sau 30 ngày.
 - **Web UI & Serving:** Next.js App Router (`output: 'export'`) xuất gói tĩnh vào `frontend/out/` và được FastAPI phục vụ trực tiếp tại cổng `8000` (không cài Node.js trên Jetson).
 
 ## Cấu Trúc Monorepo
@@ -56,7 +62,7 @@ python .agents/skills/project-sync-keeper/scripts/sync_project_state.py --stamp
 python .agents/scripts/session_brief.py
 
 # Khởi chạy FastAPI (cổng 8000, tự mount frontend/out/ nếu đã build)
-uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
 ## Lộ Trình Thực Thi

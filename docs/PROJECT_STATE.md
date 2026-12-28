@@ -8,9 +8,9 @@
 - **Phiên bản:** `2.0.0`
 - **Thiết bị đích:** NVIDIA Jetson Orin Nano 8GB Super (25W, headless multi-user.target, SSD M.2 NVMe)
 - **Camera & FPS:** 1 Camera @ 12 FPS (1 FPS hibernate via MediaMTX + NVDEC)
-- **Dual-Stream bắt buộc:** `YOLO26s-pose (672x384, 16:9 no-letterbox) + ByteTrack/OC-SORT + DyadTube + Top-12 S_prio` → `DyadGCN-Lite (~1.64M params, 3.2s window)` + `VideoMAE-v2-Small (ViT-Small ~21.88M params, 16x224x224, Semaphore=1)`
+- **Dual-Stream bắt buộc:** `YOLO26s-pose (672x384, 16:9 no-letterbox) + IoU tracking + DyadTube + Top-12 S_prio` → `DyadGCN-Lite (~1.64M params, 3.2s window)` + `VideoMAE-v2-Small (ViT-Small ~21.88M params, 16x224x224, Semaphore=1)`
 - **Bảo vệ quyền riêng tư:** `YUNET_MIT_UNION_POSE_HEAD`, tự xóa sau `30` ngày, `audio_enabled=False`, `weapon_W=False`
-- **Lần đồng bộ SSOT cuối:** `2026-12-27T17:35:23Z`
+- **Lần đồng bộ SSOT cuối:** `2026-12-28T07:54:31Z`
 - **Kiểm toán từ cấm (5 file lõi):** `PASS (0 vi phạm)`
 
 ## 2. Tiến Độ Các EPIC (Nguồn: `docs/project_manifest.json`)
@@ -27,6 +27,7 @@
 | `EPIC-05a` | `Prompt 7` | Frontend Next.js Static Export & Màn hình Vận hành / và /events | `helium high` | `done` | `ĐÃ ĐO THẬT` | Next.js 15.5.31 typecheck + npm run build PASS 2 lần (0 lỗi TS); test_zero_tech_jargon_in_operator_pages & test_fastapi_serves_all_three_static_pages PASS 2 lần. |
 | `EPIC-05b` | `Prompt 8` | Frontend Trang /training Gọn Sạch & Xác nhận Serving qua FastAPI :8000 | `helium high` | `done` | `ĐÃ ĐO THẬT` | Trang /training build tĩnh ra frontend/out/training/index.html, hiển thị trống trung thực khi chưa có benchmark_results.json, phục vụ HTTP 200 qua FastAPI PASS 2 lần. |
 | `EPIC-06` | `Prompt 9` | Kiểm toán E2E, Đóng gói Gọn nhẹ & Triển khai Gate 1 Jetson Orin Nano 8GB 25W | `neon high` | `done` | `CHƯA KIỂM CHỨNG TRÊN JETSON` | ĐÃ ĐO THẬT trên máy dev (kiểm thử 2 lần PASS): pytest 14/14 (gồm chạy clip thật demo_fight_01 & demo_playful_01 chế độ dual_stream_onnx, 0 từ cấm UI, static serving /, /events/, /training/), npm run build (Next 15.5.31), --verify-pack, package_for_jetson.py tạo runtime/jetson_bundle/childwatch_jetson_runtime.tar.gz + SHA256SUMS, safecam.service. Phần Gate 1 25W/TensorRT/tegrastats trên bo mạch thật: CHƯA KIỂM CHỨNG TRÊN JETSON. |
+| `EPIC-07` | `ChildWatch v2` | Vận hành một camera, tài khoản, phân ca, báo cáo BGH và học gợi ý có duyệt | `neon high` | `in_progress` | `ĐÃ ĐO THẬT` | Windows, commit 1a5caa9. pytest -v backend/tests 34/34 × 3, typecheck và Next build × 3, 5 trang ở 3 kích thước, verify-pack và gói Jetson × 3, mã thoát 0. Phát trọn 3 clip × 3 vòng, còn 2/3 phiếu vàng nhầm ở clip đùa giỡn. Xem docs/KIEM_THU_1CAM.md. CHƯA KIỂM CHỨNG TRÊN JETSON. Chưa có dữ liệu theo dõi 7 và 14 ngày tại trường. |
 
 ## 3. Kiểm Kê Thực Tế Trên Đĩa (Disk Inventory)
 
