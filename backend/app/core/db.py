@@ -12,10 +12,10 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import closing
-from datetime import datetime, timezone
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from backend.app.core.models import ClipState, EventRecord
 
@@ -54,8 +54,13 @@ class EventDatabase:
         self.media_root = media_root.resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.media_root.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._init_schema()
+
+    @contextmanager
+    def tx(self):
+        with self._lock, closing(self._connect()) as conn, conn:
+            yield conn
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
@@ -84,12 +89,20 @@ class EventDatabase:
                 )
                 """
             )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_events_created_epoch ON events (created_epoch DESC)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_events_level ON events (level)"
-            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_events_created_epoch ON events (created_epoch DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_events_level ON events (level)")
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS history(event_id TEXT, at_utc TEXT, actor TEXT, action TEXT, detail TEXT);
+                CREATE INDEX IF NOT EXISTS by_event ON history(event_id);
+                CREATE TABLE IF NOT EXISTS duty(id INTEGER PRIMARY KEY, starts REAL, ends REAL, main TEXT, backup TEXT);
+                CREATE TABLE IF NOT EXISTS outbox(event_id TEXT, task TEXT, recipient TEXT, created REAL,
+                  due REAL, tries INTEGER DEFAULT 0, status TEXT DEFAULT 'waiting', PRIMARY KEY(event_id,task));
+                CREATE TABLE IF NOT EXISTS daily(day TEXT PRIMARY KEY, limited INTEGER DEFAULT 0,
+                  observed INTEGER DEFAULT 0, offline INTEGER DEFAULT 0, shadow INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
+                CREATE TABLE IF NOT EXISTS samples(id TEXT PRIMARY KEY, environment TEXT, at REAL,
+                  features TEXT, label TEXT, reviewer TEXT);
+            """)
             conn.commit()
 
     def event_media_dir(self, event_id: str) -> Path:
@@ -106,7 +119,7 @@ class EventDatabase:
         with self._lock, closing(self._connect()) as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO events (
+                INSERT INTO events (
                     event_id, level, event_kind, onset_utc, sent_utc,
                     review_state, training_label, review_note,
                     clip_state, clip_url, payload_json, created_epoch
@@ -127,6 +140,21 @@ class EventDatabase:
                     ts,
                 ),
             )
+            conn.execute(
+                "INSERT INTO history VALUES(?,?,?,?,?)",
+                (
+                    event.event_id,
+                    event.timestamps.sent_utc,
+                    event.review.ack_by or "system",
+                    "created",
+                    event.origin,
+                ),
+            )
+            if not event.is_demo and event.origin == "camera":
+                if event.event_kind == "tamper":
+                    enqueue(conn, event.event_id, "technical", ts, "tech")
+                elif event.level == "RED_CONFIRMED" and not event.shadow_mode:
+                    enqueue(conn, event.event_id, "alert", ts, "main")
             conn.commit()
         return event
 
@@ -166,72 +194,94 @@ class EventDatabase:
         return [EventRecord.model_validate_json(r["payload_json"]) for r in rows]
 
     def update_review(
-        self,
-        event_id: str,
-        review_state: Literal["confirmed_violence", "playful", "false_positive", "acknowledged"],
-        note: str = "",
-    ) -> EventRecord | None:
+        self, event_id, review_state, note="", actor="admin", verified_kind=None, related=False, admin=False
+    ):
         validate_event_id(event_id)
-        with self._lock, closing(self._connect()) as conn:
-            row = conn.execute(
-                "SELECT payload_json FROM events WHERE event_id = ?",
-                (event_id,),
-            ).fetchone()
-            if row is None:
+        with self.tx() as conn:
+            record = self.get_event(event_id)
+            if not record:
                 return None
-            record = EventRecord.model_validate_json(row["payload_json"])
-            training_label = resolve_training_label(review_state, record.event_kind)
-            record.review.review_state = review_state
-            record.review.training_label = training_label
-            record.review.note = note.strip()
-
+            r = record.review
+            before = r.review_state
+            stamp = datetime.now(timezone.utc).isoformat()
+            if record.event_kind == "tamper" and review_state != "acknowledged":
+                raise ValueError("Lỗi camera chỉ được tiếp nhận kỹ thuật.")
+            if verified_kind == "tamper" or (verified_kind and review_state != "confirmed_violence"):
+                raise ValueError("Loại xác minh không phù hợp.")
+            if not is_open(record) and (
+                not admin
+                or not note.strip()
+                or actor == r.reviewed_by
+                or related
+                or review_state == "acknowledged"
+            ):
+                raise ValueError("Sửa kết luận cần quản trị viên độc lập và lý do.")
+            if related:
+                review_state = "uncertain"
+                r.related_by = actor
+            if review_state == "acknowledged" and r.ack_by:
+                return record
+            if actor == r.related_by and review_state not in ("uncertain", "acknowledged"):
+                raise ValueError("Cần người duyệt độc lập.")
+            if not r.ack_by:
+                r.ack_by, r.ack_at_utc = actor, stamp
+            r.review_state = review_state
+            r.verified_kind = (
+                (verified_kind or record.event_kind) if review_state == "confirmed_violence" else None
+            )
+            r.training_label = resolve_training_label(review_state, r.verified_kind or record.event_kind)
+            r.note = note.strip()
+            if review_state != "acknowledged":
+                r.reviewed_by, r.reviewed_at_utc = actor, stamp
+            r.overdue = is_open(record) and time.time() - epoch(record.timestamps.sent_utc) >= 86400
             conn.execute(
-                """
-                UPDATE events
-                SET review_state = ?, training_label = ?, review_note = ?, payload_json = ?
-                WHERE event_id = ?
-                """,
+                "UPDATE events SET review_state=?, training_label=?, review_note=?, payload_json=? WHERE event_id=?",
+                (review_state, r.training_label, r.note, record.model_dump_json(), event_id),
+            )
+            conn.execute(
+                "INSERT INTO history VALUES(?,?,?,?,?)",
                 (
-                    review_state,
-                    training_label,
-                    record.review.note,
-                    record.model_dump_json(),
                     event_id,
+                    stamp,
+                    actor,
+                    review_state,
+                    f"{before} → {review_state} {r.verified_kind or ''} {r.note}".strip(),
                 ),
             )
-            conn.commit()
+            conn.execute(
+                "UPDATE outbox SET status='cancelled' WHERE event_id=? AND status='waiting' AND task<>'review'",
+                (event_id,),
+            )
+            if not is_open(record):
+                conn.execute(
+                    "UPDATE outbox SET status='cancelled' WHERE event_id=? AND status='waiting'", (event_id,)
+                )
         self._sync_feedback_jsonl()
         return record
 
-    def _sync_feedback_jsonl(self) -> None:
-        """Persist reviewed events to runtime/feedback_labels.jsonl for active learning & audit."""
-        feedback_path = self.db_path.parent / "feedback_labels.jsonl"
-        with self._lock, closing(self._connect()) as conn:
-            rows = conn.execute(
-                """
-                SELECT event_id, event_kind, review_state, training_label, review_note, clip_state, onset_utc
-                FROM events
-                WHERE review_state != 'pending'
-                ORDER BY created_epoch DESC
-                """
-            ).fetchall()
-        lines: list[str] = []
-        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        for r in rows:
-            clip_file = self.media_root / str(r["event_id"]) / "clip.mp4"
-            item = {
-                "event_id": str(r["event_id"]),
-                "event_kind": str(r["event_kind"]),
-                "review_state": str(r["review_state"]),
-                "training_label": r["training_label"],
-                "note": str(r["review_note"] or ""),
-                "onset_utc": str(r["onset_utc"]),
-                "clip_ready": bool(r["clip_state"] == "ready" and clip_file.is_file()),
-                "clip_path": str(clip_file) if clip_file.is_file() else None,
-                "synced_utc": now_utc,
-            }
-            lines.append(json.dumps(item, ensure_ascii=False))
-        feedback_path.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
+    def _sync_feedback_jsonl(self):
+        path = self.db_path.parent / "feedback_labels.jsonl"
+        with self.tx() as conn:
+            tmp = path.with_suffix(".tmp")
+            with tmp.open("w", encoding="utf-8") as out:
+                for row in conn.execute("""SELECT payload_json FROM events JOIN samples ON samples.id=events.event_id
+                    WHERE training_label IS NOT NULL AND clip_state='ready' AND
+                    samples.environment=(SELECT json_extract(value,'$.environment') FROM settings WHERE key='policy')
+                    AND (SELECT json_extract(value,'$.consent') FROM settings WHERE key='policy')=1"""):
+                    e = EventRecord.model_validate_json(row[0])
+                    if eligible(self, e):
+                        print(
+                            json.dumps(
+                                dict(
+                                    event_id=e.event_id,
+                                    training_label=e.review.training_label,
+                                    environment=e.environment,
+                                    onset_utc=e.timestamps.onset_utc,
+                                )
+                            ),
+                            file=out,
+                        )
+            tmp.replace(path)
 
     def next_sequence_for_prefix(self, prefix: str) -> int:
         """Return next unused integer sequence suffix for a given event_id prefix (survives restarts)."""
@@ -258,6 +308,7 @@ class EventDatabase:
             "playful": 0,
             "false_positive": 0,
             "acknowledged": 0,
+            "uncertain": 0,
         }
         with self._lock, closing(self._connect()) as conn:
             rows = conn.execute(
@@ -281,6 +332,7 @@ class EventDatabase:
         event_id: str,
         clip_state: ClipState,
         clip_url: str | None,
+        duration: float | None = None,
     ) -> EventRecord | None:
         validate_event_id(event_id)
         with self._lock, closing(self._connect()) as conn:
@@ -293,6 +345,11 @@ class EventDatabase:
             record = EventRecord.model_validate_json(row["payload_json"])
             record.privacy.clip_state = clip_state
             record.privacy.clip_url = clip_url
+            record.privacy.clip_duration_sec = duration
+            record.privacy.clip_reason = {
+                "partial": "Thiếu hình trước hoặc sau sự việc.",
+                "failed": "Không thể tạo clip.",
+            }.get(clip_state)
             conn.execute(
                 """
                 UPDATE events
@@ -307,31 +364,56 @@ class EventDatabase:
                 ),
             )
             conn.commit()
-            return record
+        if record.review.training_label:
+            self._sync_feedback_jsonl()
+        return record
 
-    def purge_expired(self, days: int = 30, now_epoch: float | None = None) -> int:
-        """Delete events older than `days` along with their keyframes and MP4 clips."""
-        now_ts = time.time() if now_epoch is None else float(now_epoch)
-        cutoff = now_ts - max(1, int(days)) * 86400.0
-        with self._lock, closing(self._connect()) as conn:
-            expired_rows = conn.execute(
-                "SELECT event_id FROM events WHERE created_epoch < ?",
+    def purge_expired(self, days=30, now_epoch=None):
+        cutoff = (time.time() if now_epoch is None else now_epoch) - min(days, 30) * 86400
+        done, errors = 0, 0
+        with self.tx() as c:
+            for row in c.execute("SELECT event_id FROM events WHERE created_epoch<?", (cutoff,)).fetchall():
+                eid = row[0]
+                try:
+                    folder = self.event_media_dir(eid)
+                    if folder.is_dir():
+                        shutil.rmtree(folder)
+                except (OSError, ValueError):
+                    errors += 1
+                    c.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", ("cleanup:" + eid, "retry"))
+                c.execute("DELETE FROM history WHERE event_id=?", (eid,))
+                c.execute("DELETE FROM outbox WHERE event_id=?", (eid,))
+                c.execute("DELETE FROM samples WHERE id=?", (eid,))
+                c.execute("DELETE FROM events WHERE event_id=?", (eid,))
+                done += 1
+            for row in c.execute("SELECT key FROM settings WHERE key LIKE 'cleanup:%'").fetchall():
+                try:
+                    folder = self.event_media_dir(row[0][8:])
+                    if folder.is_dir():
+                        shutil.rmtree(folder)
+                    c.execute("DELETE FROM settings WHERE key=?", (row[0],))
+                except (OSError, ValueError):
+                    errors += 1
+            uploads = self.db_path.parent / "demo_clips" / "uploads"
+            for path in uploads.glob("upload_*"):
+                try:
+                    if path.is_file() and path.stat().st_mtime < cutoff:
+                        path.unlink()
+                except OSError:
+                    errors += 1
+            c.execute("DELETE FROM samples WHERE at<?", (cutoff,))
+            c.execute(
+                "DELETE FROM history WHERE event_id IN (SELECT event_id FROM outbox WHERE created<?)",
                 (cutoff,),
-            ).fetchall()
-            expired_ids = [str(r["event_id"]) for r in expired_rows]
-            if not expired_ids:
-                return 0
-            conn.execute("DELETE FROM events WHERE created_epoch < ?", (cutoff,))
-            conn.commit()
-
-        for eid in expired_ids:
-            try:
-                mdir = self.event_media_dir(eid)
-                if mdir.is_dir():
-                    shutil.rmtree(mdir, ignore_errors=True)
-            except ValueError:
-                continue
-        return len(expired_ids)
+            )
+            c.execute("DELETE FROM outbox WHERE created<?", (cutoff,))
+            c.execute("DELETE FROM duty WHERE ends<?", (cutoff,))
+            c.execute(
+                "INSERT OR REPLACE INTO settings VALUES('purge',?)",
+                (json.dumps(dict(deleted=done, errors=errors, at=time.time())),),
+            )
+        self._sync_feedback_jsonl()
+        return done
 
     def count_events(self) -> int:
         with self._lock, closing(self._connect()) as conn:
@@ -339,13 +421,13 @@ class EventDatabase:
         return int(row["cnt"]) if row else 0
 
     def count_events_today(self, level: str | None = None) -> int:
-        """Count events recorded since 00:00:00 UTC today (used for yellow_daily_cap)."""
-        now_dt = datetime.now(timezone.utc)
+        """Count events recorded since 00:00:00 Vietnam today (used for yellow_daily_cap)."""
+        now_dt = datetime.now(VN)
         start_of_day = now_dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         with self._lock, closing(self._connect()) as conn:
             if level:
                 row = conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM events WHERE level = ? AND created_epoch >= ?",
+                    "SELECT COUNT(*) AS cnt FROM events WHERE level = ? AND created_epoch >= ? AND event_kind NOT IN ('tamper','fall') AND json_extract(payload_json,'$.origin') IS NOT 'manual' AND json_extract(payload_json,'$.is_demo') IS NOT 1",
                     (level, start_of_day),
                 ).fetchone()
             else:
@@ -354,3 +436,39 @@ class EventDatabase:
                     (start_of_day,),
                 ).fetchone()
         return int(row["cnt"]) if row else 0
+
+
+VN = timezone(timedelta(hours=7))
+
+
+def epoch(iso):
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def is_open(e):
+    return e.review.review_state in ("pending", "uncertain") or (
+        e.review.review_state == "acknowledged" and e.event_kind != "tamper"
+    )
+
+
+def eligible(db, e):
+    return (
+        e.privacy.protected_media
+        and e.privacy.clip_state == "ready"
+        and e.origin == "camera"
+        and not e.is_demo
+        and e.event_kind != "tamper"
+        and bool(e.review.training_label)
+        and bool(e.review.reviewed_by)
+        and (db.event_media_dir(e.event_id) / "clip.mp4").is_file()
+    )
+
+
+def enqueue(c, eid, task, now, recipient):
+    if recipient in ("main", "backup"):
+        shift = c.execute("SELECT main,backup FROM duty WHERE starts<=? AND ends>?", (now, now)).fetchone()
+        recipient = ("user:" + shift[recipient]) if shift else "desk"
+    c.execute(
+        "INSERT OR IGNORE INTO outbox(event_id,task,recipient,created,due) VALUES(?,?,?,?,?)",
+        (eid, task, recipient, now, now),
+    )

@@ -18,9 +18,11 @@ export type ReviewState =
   | "confirmed_violence"
   | "playful"
   | "false_positive"
+  | "uncertain"
   | "acknowledged";
 
-export type ClipState = "building_async" | "ready" | "failed" | "purged";
+export type IncidentKind = Exclude<EventKind, "tamper">;
+export type ClipState = "building_async" | "ready" | "partial" | "failed" | "purged";
 
 export type TrainingJobType =
   | "download_dataset"
@@ -44,13 +46,21 @@ export interface EventScores {
 export interface EventTimestamps {
   onset_utc: string;
   sent_utc: string;
-  ntp_offset_ms: number;
+  ntp_offset_ms: number | null;
 }
 
 export interface EventReview {
   ack_deadline_sec: number;
   review_due_hours: number;
   review_state: ReviewState;
+  ack_by: string | null;
+  ack_at_utc: string | null;
+  reviewed_by: string | null;
+  reviewed_at_utc: string | null;
+  related_by: string | null;
+  verified_kind: IncidentKind | null;
+  overdue: boolean;
+  escalated: boolean;
   training_label: string | null;
   note?: string;
 }
@@ -60,6 +70,9 @@ export interface EventPrivacy {
   face_blurred_ratio: number;
   keyframes: string[];
   clip_state: ClipState;
+  clip_duration_sec: number | null;
+  protected_media: boolean;
+  clip_reason?: string | null;
   clip_url: string | null;
   auto_purge_days: number;
 }
@@ -73,6 +86,11 @@ export interface EventRecord {
   zone_type: string;
   level: AlertLevel;
   event_kind: EventKind;
+  shadow_mode: boolean;
+  is_demo: boolean;
+  origin: "camera" | "manual";
+  environment: string;
+  learning_hint?: string | null;
   message: string;
   scores: EventScores;
   timestamps: EventTimestamps;
@@ -91,6 +109,8 @@ export interface DeviceHealth {
 
 export interface LiveTelemetryFrame {
   timestamp_utc: string;
+  last_frame_utc: string | null;
+  shadow_mode: boolean;
   stream_running: boolean;
   source_type: StreamSourceType | null;
   fps_actual: number;
@@ -135,8 +155,10 @@ export interface SampleListResponse {
 }
 
 export interface EventReviewRequest {
-  review_state: "confirmed_violence" | "playful" | "false_positive" | "acknowledged";
+  review_state: Exclude<ReviewState, "pending">;
   note: string;
+  verified_kind?: IncidentKind;
+  related?: boolean;
 }
 
 export interface EventReviewSummary {
@@ -146,8 +168,86 @@ export interface EventReviewSummary {
   playful: number;
   false_positive: number;
   acknowledged: number;
+  uncertain: number;
   feedback_file_exists: boolean;
   retention_days: number;
+}
+
+export type Role = "admin" | "board" | "operator";
+export interface User {
+  username: string;
+  role: Role;
+  enabled: boolean;
+  camera_access: boolean;
+  mfa: boolean;
+}
+export interface SessionInfo {
+  user: User | null;
+  mode: "demo" | "accounts" | "token";
+}
+export interface UserChange extends Omit<User, "mfa"> {
+  password?: string;
+  totp_secret?: string;
+}
+export interface AuditLog {
+  valid: boolean;
+  entries: { at_utc: string; actor: string; action: string; target: string; result: string }[];
+}
+export interface Duty {
+  id: number;
+  starts_at: string;
+  ends_at: string;
+  primary: string;
+  backup: string;
+}
+export interface DailyReport {
+  day: string;
+  total: number;
+  red: number;
+  yellow: number;
+  confirmed_violence: number;
+  playful: number;
+  false_positive: number;
+  pending: number;
+  missed: number;
+  overdue: number;
+  acked_in_time: number;
+  ack_due: number;
+  waiting_ack: number;
+  limited: number;
+  offline_sec: number;
+  observed_sec: number;
+}
+export interface Report {
+  waiting_delivery: number;
+  last_attempt_utc: string | null;
+  days: number;
+  rows: DailyReport[];
+  shadow_days: number;
+  shadow_mode: boolean;
+  model_version: string;
+}
+export interface EventHistoryEntry {
+  at_utc: string;
+  actor: string;
+  action: string;
+  detail: string;
+}
+export interface EventFilters {
+  report?: boolean;
+  level?: AlertLevel;
+  state?: ReviewState | "open" | "closed" | "overdue";
+  kind?: EventKind;
+  origin?: EventRecord["origin"];
+  start?: string;
+  end?: string;
+}
+export interface EventsPage {
+  items: EventRecord[];
+  total: number;
+  open_count: number;
+  closed_count: number;
+  summary: EventReviewSummary;
 }
 
 export interface DatasetSplitCounts {

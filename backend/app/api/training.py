@@ -290,16 +290,16 @@ async def activate_model(
     payload: ModelActivateRequest,
     request: Request,
 ) -> ModelActivateResponse:
-    paths = _paths(request)
     worker = request.app.state.worker
-    available = _collect_local_models(paths, worker.backend.active_model_id)
-    allowed_ids = {m.model_id for m in available} | {"dual_stream_onnx", "pose_fallback", "motion_fallback"}
+    allowed_ids = {"dual_stream_onnx", "pose_fallback", "motion_fallback"}
     if payload.model_id not in allowed_ids:
         raise HTTPException(status_code=404, detail="Requested model_id not found on disk.")
 
     reloaded, message = worker.activate_model(payload.model_id)
+    if not reloaded:
+        raise HTTPException(409, message)
     return ModelActivateResponse(
-        active_model_id=payload.model_id,
+        active_model_id=worker.backend.active_model_id,
         reloaded=reloaded,
         message=message,
     )

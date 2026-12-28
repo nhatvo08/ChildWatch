@@ -130,8 +130,8 @@ def test_events_fast_path_keyframes_async_mp4_review_and_purge(test_client) -> N
     db = app.state.db
 
     # Populate blurred ring buffer directly and emit a Fast-Path event
-    for idx in range(18):
-        fr = np.full((384, 672, 3), 40 + idx * 5, dtype=np.uint8)
+    for idx in range(6 * worker.config.camera.fps):
+        fr = np.full((384, 672, 3), 40 + idx * 2, dtype=np.uint8)
         worker._blurred_ring.append(fr)
 
     evt = worker._emit_event(

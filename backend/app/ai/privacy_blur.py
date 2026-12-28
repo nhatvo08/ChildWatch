@@ -17,7 +17,7 @@ import numpy as np
 
 # COCO-17 keypoint indices for head & shoulders
 HEAD_KEYPOINT_INDICES: tuple[int, ...] = (0, 1, 2, 3, 4)  # nose, L/R eye, L/R ear
-SHOULDER_KEYPOINT_INDICES: tuple[int, int] = (5, 6)       # L/R shoulder
+SHOULDER_KEYPOINT_INDICES: tuple[int, int] = (5, 6)  # L/R shoulder
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,18 +310,13 @@ class DoubleFaceBlur:
     ) -> PrivacyBlurResult:
         """Return a privacy-blurred copy of `frame` using YuNet U Pose Head Box."""
         output = frame.copy()
-        if not anonymize:
-            return PrivacyBlurResult(
-                frame=output,
-                boxes=[],
-                yunet_count=0,
-                pose_head_count=0,
-                face_blurred_ratio=0.0,
-                fail_closed_triggered=False,
-            )
-
         height, width = output.shape[:2]
-        yunet_boxes = self.detect_yunet_faces(output)
+        failed = False
+        try:
+            yunet_boxes = self.detect_yunet_faces(output)
+        except Exception:
+            failed = True
+            yunet_boxes = []
 
         pose_boxes: list[FaceBox] = []
         kpts_seq = list(pose_keypoints_list) if pose_keypoints_list is not None else []
@@ -346,7 +341,9 @@ class DoubleFaceBlur:
         # Fail-closed guard: if YuNet is unavailable and no pose/person data was supplied,
         # blur the entire frame so unblurred faces can never leave the edge device.
         fail_closed_triggered = False
-        if self.fail_closed and not self.yunet_ready and person_count == 0:
+        if self.fail_closed and (
+            failed or len(pose_boxes) < person_count or (not self.yunet_ready and not pose_boxes)
+        ):
             full_box = FaceBox(0, 0, width, height, source="union")
             _apply_strong_region_blur(output, full_box)
             fail_closed_triggered = True

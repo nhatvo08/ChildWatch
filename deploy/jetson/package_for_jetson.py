@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import sys
 import tarfile
@@ -46,7 +47,6 @@ FORBIDDEN_PARTS: frozenset[str] = frozenset(
         "node_modules",
         ".venv",
         "venv",
-        "training",
         "datasets",
         "checkpoints",
         ".git",
@@ -68,6 +68,22 @@ def sha256_file(path: Path) -> str:
 
 
 def should_include(rel_path: Path) -> bool:
+    if "training" in rel_path.parts and rel_path.parts[:2] != ("frontend", "out"):
+        return False
+    if any(part.startswith(".env") or part == "runtime" for part in rel_path.parts):
+        return False
+    if rel_path.suffix.lower() in (
+        ".pem",
+        ".env",
+        ".db",
+        ".sqlite",
+        ".log",
+        ".key",
+        ".pfx",
+        ".mp4",
+        ".jsonl",
+    ):
+        return False
     for part in rel_path.parts:
         if part in FORBIDDEN_PARTS:
             return False
@@ -82,22 +98,50 @@ def build_bundle(output_dir: Path) -> dict[str, Any]:
     sums_path = output_dir / "SHA256SUMS"
 
     included_files: list[str] = []
+    models = REPO_ROOT / "models/onnx"
+    for entry in (models / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        digest, name = entry.split()
+        if Path(name).name != name or sha256_file(models / name) != digest:
+            raise ValueError("ONNX pack integrity failure")
+    for route in ("", "events", "reports", "accounts", "training"):
+        if not (REPO_ROOT / "frontend/out" / route / "index.html").is_file():
+            raise ValueError("Missing frontend route: " + route)
     with tarfile.open(archive_path, "w:gz") as tf:
         for rel_root in INCLUDE_ROOTS:
             base = REPO_ROOT / rel_root
             if not base.exists():
                 continue
             for item in sorted(base.rglob("*")):
-                if not item.is_file():
+                if (
+                    item.is_symlink()
+                    or not item.is_file()
+                    or not item.resolve().is_relative_to(base.resolve())
+                ):
                     continue
                 rel = item.relative_to(REPO_ROOT)
                 if not should_include(rel):
                     continue
                 arcname = f"childwatch-runtime/{rel.as_posix()}"
-                tf.add(item, arcname=arcname)
+                if item.suffix in (".sh", ".service", ".conf"):
+                    raw = item.read_bytes().replace(b"\r\n", b"\n")
+                    info = tf.gettarinfo(str(item), arcname)
+                    info.size = len(raw)
+                    info.mode = 0o755 if item.suffix == ".sh" else 0o644
+                    tf.addfile(info, io.BytesIO(raw))
+                else:
+                    tf.add(item, arcname=arcname)
                 included_files.append(rel.as_posix())
 
     archive_sha = sha256_file(archive_path)
+    release = dict(
+        target="orin-nano-8gb-1cam",
+        version=None,
+        archive_sha256=archive_sha,
+        inventory=["childwatch-runtime/" + path for path in included_files],
+        max_unresolved_cvss=None,
+        licenses_approved=False,
+    )
+    (output_dir / "release.draft.json").write_text(json.dumps(release, indent=2), encoding="utf-8")
     sums_path.write_text(f"{archive_sha}  {archive_path.name}\n", encoding="utf-8")
 
     manifest = {
@@ -110,9 +154,7 @@ def build_bundle(output_dir: Path) -> dict[str, Any]:
         "has_frontend_out": any(f.startswith("frontend/out/") for f in included_files),
         "onnx_files": [f for f in included_files if f.startswith("models/onnx/") and f.endswith(".onnx")],
     }
-    (output_dir / "bundle_manifest.json").write_text(
-        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-    )
+    (output_dir / "bundle_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(
         f"[OK] Packaged Jetson runtime bundle: {archive_path} "
         f"({manifest['archive_bytes']:,} bytes, {manifest['file_count']} files, "
@@ -148,7 +190,9 @@ def verify_bundle(output_dir: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Package lightweight Jetson Orin Nano runtime bundle.")
     parser.add_argument("--output-dir", type=str, default=str(OUT_DIR))
-    parser.add_argument("--verify", action="store_true", help="Verify existing bundle SHA256SUMS and contents.")
+    parser.add_argument(
+        "--verify", action="store_true", help="Verify existing bundle SHA256SUMS and contents."
+    )
     args = parser.parse_args(argv)
     out = Path(args.output_dir)
     if args.verify:

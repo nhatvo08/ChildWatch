@@ -1,5 +1,6 @@
 "use client";
 
+import CameraPanel from "./CameraPanel";
 import { useCallback, useEffect, useState } from "react";
 import { Bell, Download, Play, RefreshCw, Square } from "lucide-react";
 import {
@@ -92,6 +93,7 @@ function extractBenchmarkRows(
 
 export function TrainingStudio() {
   const [datasetsData, setDatasetsData] = useState<DatasetsListResponse | null>(null);
+  const [canTrain, setCanTrain]=useState(false);
   const [modelsData, setModelsData] = useState<ModelsListResponse | null>(null);
   const [reviewSummary, setReviewSummary] = useState<EventReviewSummary | null>(null);
   const [notifStatus, setNotifStatus] = useState<NotificationStatusResponse | null>(null);
@@ -279,6 +281,7 @@ export function TrainingStudio() {
         </button>
       </header>
 
+      <CameraPanel onCapability={setCanTrain} />
       {/* Thanh chỉ số thiết bị gọn */}
       <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
@@ -323,7 +326,7 @@ export function TrainingStudio() {
             {datasetsData?.manifest_present ? "Đã kiểm toán 0% leakage" : "Chưa có manifest"}
           </span>
         </div>
-        <div className="overflow-x-auto">
+        <div tabIndex={0} className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="border-b border-cream-border dark:border-graphite-border text-left text-cream-muted dark:text-graphite-muted">
               <tr>
@@ -352,7 +355,7 @@ export function TrainingStudio() {
                   <td className="py-2.5 px-4 text-right">
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !canTrain}
                       onClick={() => void handlePullDataset(ds.id)}
                       className="px-2.5 py-1 rounded-md border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas inline-flex items-center gap-1 disabled:opacity-50"
                     >
@@ -380,8 +383,8 @@ export function TrainingStudio() {
         </div>
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           <div className="md:col-span-4 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Bước</label>
-            <select
+            <label htmlFor="job-Bước" className="block text-xs text-cream-muted dark:text-graphite-muted">Bước</label>
+            <select id="job-Bước"
               value={jobType}
               disabled={isJobActive}
               onChange={(e) => handleSelectJobType(e.target.value as TrainingJobType)}
@@ -395,8 +398,8 @@ export function TrainingStudio() {
             </select>
           </div>
           <div className="md:col-span-2 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Epochs</label>
-            <input
+            <label htmlFor="job-Epochs" className="block text-xs text-cream-muted dark:text-graphite-muted">Epochs</label>
+            <input id="job-Epochs"
               type="number"
               min={1}
               max={200}
@@ -407,8 +410,8 @@ export function TrainingStudio() {
             />
           </div>
           <div className="md:col-span-2 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Batch</label>
-            <input
+            <label htmlFor="job-Batch" className="block text-xs text-cream-muted dark:text-graphite-muted">Batch</label>
+            <input id="job-Batch"
               type="number"
               min={1}
               max={128}
@@ -419,8 +422,8 @@ export function TrainingStudio() {
             />
           </div>
           <div className="md:col-span-2 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Device</label>
-            <select
+            <label htmlFor="job-Device" className="block text-xs text-cream-muted dark:text-graphite-muted">Device</label>
+            <select id="job-Device"
               value={device}
               disabled={isJobActive}
               onChange={(e) => setDevice(e.target.value as ComputeDevice)}
@@ -434,7 +437,7 @@ export function TrainingStudio() {
           <div className="md:col-span-2 flex gap-2">
             <button
               type="button"
-              disabled={busy || isJobActive}
+              disabled={busy || isJobActive || !canTrain}
               onClick={() => void handleStartJob()}
               className="flex-1 h-9 rounded-lg bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-50"
             >
@@ -470,7 +473,7 @@ export function TrainingStudio() {
             </div>
 
             {activeJob.epoch_metrics.length > 0 && (
-              <div className="overflow-x-auto">
+              <div tabIndex={0} className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="text-left text-cream-muted dark:text-graphite-muted border-b border-cream-border dark:border-graphite-border">
                     <tr>
@@ -500,7 +503,7 @@ export function TrainingStudio() {
               </div>
             )}
 
-            <pre className="rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas p-3 text-[11px] max-h-40 overflow-y-auto whitespace-pre-wrap">
+            <pre tabIndex={0} className="rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas p-3 text-[11px] max-h-40 overflow-y-auto whitespace-pre-wrap">
               {activeJob.tail_logs.slice(-20).join("\n") || "Chưa có log."}
             </pre>
           </div>
@@ -518,7 +521,7 @@ export function TrainingStudio() {
               Chưa có số liệu đo
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div tabIndex={0} className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="border-b border-cream-border dark:border-graphite-border text-left text-cream-muted dark:text-graphite-muted">
                   <tr>
@@ -563,6 +566,10 @@ export function TrainingStudio() {
               Active: {modelsData?.active_model_id ?? "—"}
             </span>
           </div>
+          <div className="flex gap-2 px-3 py-2 flex-wrap">
+            {[["dual_stream_onnx","Bộ nhận diện đầy đủ"],["pose_fallback","Thử tư thế"],["motion_fallback","Thử chuyển động"]].map(([id,label])=>
+              <button key={id} className="cw-button" disabled={busy||telemetry?.stream_running||id===modelsData?.active_model_id||(!canTrain&&id!=="dual_stream_onnx")} onClick={()=>handleActivateModel(id)}>{label}</button>)}
+          </div>
           {!modelsData || modelsData.models.length === 0 ? (
             <div className="py-12 text-center text-sm text-cream-muted dark:text-graphite-muted">
               Chưa có tệp model cục bộ
@@ -580,14 +587,7 @@ export function TrainingStudio() {
                       {m.kind.toUpperCase()} · {fmtBytes(m.size_bytes)}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy || m.active}
-                    onClick={() => void handleActivateModel(m.model_id)}
-                    className="px-2.5 py-1 rounded-md border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas font-medium shrink-0 disabled:opacity-50"
-                  >
-                    {m.active ? "Đang chạy" : "Kích hoạt"}
-                  </button>
+                  <span className="cw-muted">Thành phần</span>
                 </div>
               ))}
             </div>

@@ -66,7 +66,7 @@ export function playGentleAlertChime(urgent: boolean): void {
   }
 }
 
-export function triggerDesktopOrMobileAlert(title: string, body: string, urgent: boolean): void {
+export function triggerDesktopOrMobileAlert(title: string, body: string, urgent: boolean, eventId: string): void {
   if (typeof window === "undefined") return;
   playGentleAlertChime(urgent);
   if ("Notification" in window && Notification.permission === "granted") {
@@ -74,10 +74,11 @@ export function triggerDesktopOrMobileAlert(title: string, body: string, urgent:
       const n = new Notification(title, {
         body,
         icon: "/icon.svg",
-        tag: "childwatch-latest-alert",
+        tag: "childwatch-" + eventId,
       });
       n.onclick = () => {
         window.focus();
+        window.location.assign("/events/?id=" + encodeURIComponent(eventId));
         n.close();
       };
     } catch {

@@ -26,9 +26,12 @@ export function isSafeMediaPath(url: string | null | undefined): url is string {
   return url.startsWith("/api/v1/events/") && !url.includes("..");
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!path.startsWith("/api/v1/")) throw new Error("Địa chỉ không hợp lệ.");
   const res = await fetch(`${BASE}${path}`, {
     ...init,
+    credentials: "same-origin",
+    mode: "same-origin",
     headers: {
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
@@ -36,6 +39,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     cache: "no-store",
   });
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/api/v1/auth/")) {
+      window.dispatchEvent(new Event("childwatch-expired"));
+    }
     let msg = `Yêu cầu thất bại (${res.status})`;
     try {
       const errBody = (await res.json()) as { detail?: string };
@@ -47,7 +53,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(msg);
   }
-  return (await res.json()) as T;
+  return res.status === 204 ? undefined as T : (await res.json()) as T;
 }
 
 export function getLiveMjpegUrl(nonce: number): string {
@@ -82,6 +88,8 @@ export async function uploadSampleVideo(file: File): Promise<SampleClipInfo> {
   form.append("file", file);
   const res = await fetch(`${BASE}/api/v1/stream/upload`, {
     method: "POST",
+    credentials: "same-origin",
+    mode: "same-origin",
     body: form,
     cache: "no-store",
   });

@@ -27,9 +27,10 @@ ReviewState = Literal[
     "playful",
     "false_positive",
     "acknowledged",
+    "uncertain",
 ]
 
-ClipState = Literal["building_async", "ready", "failed", "purged"]
+ClipState = Literal["building_async", "ready", "partial", "failed", "purged"]
 
 TrainingJobType = Literal[
     "download_dataset",
@@ -62,7 +63,7 @@ class EventTimestamps(BaseModel):
 
     onset_utc: str
     sent_utc: str
-    ntp_offset_ms: int = 0
+    ntp_offset_ms: int | None = None
 
 
 class EventReview(BaseModel):
@@ -73,6 +74,14 @@ class EventReview(BaseModel):
     review_state: ReviewState = "pending"
     training_label: str | None = None
     note: str = ""
+    ack_by: str | None = None
+    ack_at_utc: str | None = None
+    reviewed_by: str | None = None
+    reviewed_at_utc: str | None = None
+    verified_kind: EventKind | None = None
+    overdue: bool = False
+    escalated: bool = False
+    related_by: str | None = None
 
 
 class EventPrivacy(BaseModel):
@@ -83,6 +92,9 @@ class EventPrivacy(BaseModel):
     keyframes: list[str] = Field(default_factory=list)
     clip_state: ClipState = "building_async"
     clip_url: str | None = None
+    clip_duration_sec: float | None = None
+    protected_media: bool = False
+    clip_reason: str | None = None
     auto_purge_days: int = 30
 
 
@@ -103,6 +115,11 @@ class EventRecord(BaseModel):
     review: EventReview
     privacy: EventPrivacy
     model_version: str = "safecam-a-1.0.0"
+    shadow_mode: bool = False
+    is_demo: bool = False
+    origin: Literal["camera", "manual"] = "camera"
+    environment: str = "default"
+    learning_hint: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +149,8 @@ class LiveTelemetryFrame(BaseModel):
     tamper_ok: bool = True
     device_health: DeviceHealth
     latest_event: EventRecord | None = None
+    shadow_mode: bool = False
+    last_frame_utc: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +205,10 @@ class EventReviewRequest(BaseModel):
         "playful",
         "false_positive",
         "acknowledged",
+        "uncertain",
     ]
+    verified_kind: Literal["fight", "bullying_corner", "fall"] | None = None
+    related: bool = False
     note: str = Field(default="", max_length=500)
 
 

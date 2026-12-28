@@ -1,124 +1,38 @@
-# Triển Khai Jetson Orin Nano Super (8GB, JetPack 6) + Camera IP + Thông Báo 100% Nội Bộ LAN (`ntfy` + PWA)
+# ChildWatch cho Jetson Orin Nano Super 8 GB · Một camera
 
-> **Trạng thái hiện tại:** `CHƯA KIỂM CHỨNG TRÊN JETSON` — toàn bộ mã nguồn runtime, bộ đóng gói, tự kết nối lại RTSP, NVDEC GStreamer, TensorRT FP16 disk cache, cảnh báo mất camera `>= 60s`, máy chủ `ntfy` 100% nội bộ LAN và PWA điện thoại/PC đã kiểm thử 2 vòng trên máy phát triển, sẵn sàng nạp lên **NVIDIA Jetson Orin Nano Super Developer Kit**.
+**CHƯA KIỂM CHỨNG TRÊN JETSON.** Gói thử dành cho bàn thử với dữ liệu được phép. Phần chạy YuNet hiện dùng OpenCV. Chưa có bằng chứng cả bốn thành phần thực thi TensorRT FP16. Cổng nghiệm thu phải trả về lỗi khi chưa đủ bằng chứng.
 
----
+## 1. Kiểm tra trước khi dùng hình ảnh tại trường
 
-## 1. Kiến Trúc Chạy 24/7 — 100% Nội Bộ LAN (Không Cần Internet)
+- Xác nhận hồ sơ sử dụng dữ liệu tại trường, quyền giám sát, thời hạn lưu và quyền dùng dữ liệu để học riêng. Chỉ chọn cho phép học khi có căn cứ và ghi mã văn bản. Bản gốc hoạt động ngay cả khi kho bổ sung trống.
+- Cài JetPack phù hợp trên NVMe. Kiểm tra ổ chứa runtime được mã hóa bằng `lsblk`. Chuẩn bị giới hạn mạng, tài khoản dịch vụ, CA nội bộ, đồng bộ giờ và camera H.264 không âm thanh. Tránh ghi mật khẩu vào lịch sử lệnh hoặc Git.
+- Gói thử không chứa mã huấn luyện mạng chính, dữ liệu huấn luyện hay bản ghi vận hành. Các trang quản trị được bảo vệ ở lớp API. Giới hạn cổng 443 và 8443 trong mạng trường. Dịch vụ 8000, 8090 và RTSP proxy chỉ nghe trên máy.
 
-```text
-[Camera IP PoE — H.264 720p @ 12–15 FPS, tắt âm thanh]
-        │ (RTSP TCP)
-        ▼
-[Jetson Orin Nano Super 8GB — JetPack 6.1/6.2, SSD NVMe, 25W/MAXN Super, Headless]
-  ├── mediamtx.service (:8554) ──► Proxy nội bộ rtsp://127.0.0.1:8554/cam1
-  ├── ntfy.service     (:8090) ──► Máy chủ Push Notification 100% nội bộ LAN
-  └── safecam.service  (:8000) ──► FastAPI + 4 ONNX (TensorRT FP16 Cache) + Double Face Blur + SQLite 30 ngày
-        │
-        ├──► Điện thoại Android / iOS (App ntfy miễn phí kết nối http://<IP-Jetson>:8090)
-        │      • Khóa màn hình vẫn nổ chuông ngay (< 2s) + hiển thị ảnh mờ mặt < 150 KB
-        │      • Chạm thông báo mở thẳng trang Xác minh (/events/) xem clip 6s mờ mặt
-        │
-        └──► Máy tính phòng giám thị & Điện thoại (Web / PWA http://<IP-Jetson>:8000/)
-               • Xem trực tiếp mờ mặt + Chuông báo trực tiếp + Tách riêng Chờ xác minh & Lịch sử đã xác nhận
-```
+## 2. Chuẩn bị bản cài và cập nhật
 
----
+Trên máy phát triển chạy `npm.cmd run build` trong frontend, sau đó chạy từ thư mục gốc.
 
-## 2. Chuẩn Bị Phần Cứng (NVIDIA Jetson Orin Nano Super Developer Kit)
-
-1. **Lưu trữ bắt buộc:** Gắn **SSD M.2 NVMe** (`>= 128 GB`) và flash **JetPack 6.1 / 6.2** (Ubuntu 22.04, Python 3.10) lên NVMe — không chạy OS/SQLite trên microSD.
-2. **Chế độ công suất & làm mát:** Bật `25W` hoặc `MAXN Super` (`sudo nvpmodel -m 2 && sudo jetson_clocks`) và chuyển chế độ không màn hình (`sudo systemctl set-default multi-user.target`) để giữ RAM `< 5.5 GB / 8 GB`.
-3. **Đồng hồ & Nguồn:** Gắn **Pin RTC CR1220**, chạy `chrony` NTP (`offset <= 100 ms`), cấp nguồn qua **UPS 1000VA**.
-4. **Camera IP:** Cắm cáp mạng Ethernet/PoE, gán **IP tĩnh** (ví dụ `192.168.1.50`), bật luồng RTSP **H.264 `1280×720` @ `12–15 FPS`**, **tắt micro/âm thanh**.
-5. **KHÔNG cài Node.js, KHÔNG cài PyTorch/Ultralytics trên Jetson:**
-   - Giao diện Web/PWA đã xuất tĩnh trong `frontend/out/`.
-   - Cả 4 model (`pose_672x384.onnx`, `dyadgcn_lite.onnx`, `videomae_v2_small.onnx`, `yunet_mit.onnx`) chạy trực tiếp qua `onnxruntime-gpu` (`TensorrtExecutionProvider` FP16 + cache trên NVMe `models/trt/ort_cache/`).
-
----
-
-## 3. Đóng Gói Trên Máy Phát Triển & Cài Lên Jetson Orin Nano Super
-
-### Bước 1 — Tạo gói runtime gọn nhẹ trên máy phát triển
 ```powershell
-python deploy/jetson/package_for_jetson.py
-# Tạo:
-#   runtime/jetson_bundle/childwatch_jetson_runtime.tar.gz
-#   runtime/jetson_bundle/SHA256SUMS
+.venv/Scripts/python.exe -B training/scripts/export_jetson_onnx.py --verify-pack
+.venv/Scripts/python.exe -B deploy/jetson/package_for_jetson.py
+.venv/Scripts/python.exe -B deploy/jetson/package_for_jetson.py --verify
 ```
 
-### Bước 2 — Chuyển gói sang Jetson & chạy trình cài đặt tự động
-```bash
-scp runtime/jetson_bundle/childwatch_jetson_runtime.tar.gz runtime/jetson_bundle/SHA256SUMS user@<jetson-ip>:/tmp/
+`runtime/jetson_bundle` chứa archive, SHA256SUMS, manifest và release.draft.json. Bản nháp chưa có chữ ký. Chỉ dùng archive chưa ký trên bàn thử được kiểm soát. Tách quy trình cấp phép, quét lỗ hổng và phê duyệt phát hành khỏi máy nhận. Trước khi phát hành cần kiểm kê cả thư viện hệ thống và quyền sử dụng trọng số. Thực hiện ký ngoài thiết bị với khóa phát hành đã được cấp. Tệp release.json đã ký phải có đúng danh sách đường dẫn trong gói, mã băm archive, version nguyên tăng dần, target `orin-nano-8gb-1cam`, licenses_approved đúng và max_unresolved_cvss dưới 7.
 
-# Đăng nhập SSH vào Jetson:
-cd /tmp && sha256sum -c SHA256SUMS
-sudo mkdir -p /opt/childwatch-runtime
-sudo tar -xzf childwatch_jetson_runtime.tar.gz --strip-components=1 -C /opt/childwatch-runtime
-cd /opt/childwatch-runtime
-sudo bash deploy/jetson/install_jetson.sh
-```
+Trên thiết bị đã cài, dùng bản stage_release.py đang được tin cậy cùng /etc/childwatch/release-public.pem và /etc/childwatch/version do quản trị quản lý. Đặt release.json, release.sig và archive cùng thư mục. Chạy `python3 deploy/jetson/stage_release.py /path/to/release /path/to/new-empty-stage` với đích mới chưa tồn tại. Tùy chọn `--rollback` chỉ chấp nhận bản cũ đã ký kèm authorized_rollback_from khớp phiên bản hiện hành. Công cụ chỉ kiểm tra và giải nén. Quản trị cần kiểm thử, chuyển bản, cập nhật số phiên bản và giữ bản trước trong quy trình bảo trì. Luôn giữ dữ liệu và bí mật ngoài thư mục staging. Không chuyển bản nếu kiểm tra thất bại.
 
-### Bước 3 — Cài `onnxruntime-gpu` cho JetPack 6 (chỉ chạy 1 lần)
-```bash
-# Ví dụ JetPack 6.1/6.2 (CUDA 12.6 — kiểm tra phiên bản đúng trên https://pypi.jetson-ai-lab.io):
-sudo -u safecam /opt/childwatch-runtime/.venv/bin/pip install --no-cache-dir \
-  onnxruntime-gpu --index-url https://pypi.jetson-ai-lab.io/jp6/cu126
-```
+## 3. Cài trên bàn thử và thiết lập đường truyền
 
----
+Sau khi xác thực gói, đặt thư mục childwatch-runtime tại /opt. Kiểm tra bộ cài và quyền dịch vụ trước khi chạy `sudo bash deploy/jetson/install_jetson.sh`. Bộ cài có bước tải công cụ bên ngoài, cần nguồn tải đã xác thực khi phát hành. Kiểm tra OpenCV hệ thống có GStreamer và FaceDetectorYN, FFmpeg có libx264. Cài phiên bản onnxruntime-gpu tương thích với JetPack vào .venv. Bản build bằng trtexec và phiên thực thi trong tiến trình là các phép kiểm tra riêng.
 
-## 4. Cấu Hình Camera IP & Máy Chủ `ntfy` 100% Nội Bộ LAN
+1. Dùng env.example làm mẫu cho /etc/childwatch/childwatch.env. Đặt MTX_PATHS_CAM1_SOURCE cho một camera duy nhất. Khai báo CHILDWATCH_ADMIN_PASSWORD tối thiểu 12 ký tự và CHILDWATCH_ADMIN_TOTP bí mật Base32 ngẫu nhiên 32 ký tự đã đăng ký trong ứng dụng xác thực. Chỉ dùng để khởi tạo lần đầu. Sau khi có tài khoản, xóa giá trị khởi tạo khỏi tệp và khởi động lại. Dịch vụ trường yêu cầu xác thực và mặc định im lặng khi chưa duyệt.
+2. Cài server.crt và server.key ở /etc/childwatch. Chứng thư cần bao gồm IP LAN của máy. Chỉ cho phép dịch vụ cần thiết đọc khóa. Cài CA vào máy gửi và thiết bị nhận. Kiểm tra cấu hình mẫu nginx-childwatch.conf, cài vào /etc/nginx/conf.d, chạy `sudo nginx -t` trước khi bật. Bảo đảm tường lửa giới hạn mạng nội bộ.
+3. Máy chủ ntfy mặc định từ chối truy cập. Đặt base-url HTTPS cổng 8443, tạo quyền gửi bằng token, quyền đọc riêng cho mỗi người trực, trực tổng, kỹ thuật và BGH. Cấu hình CHILDWATCH_NTFY_USER_<username> cho từng giám thị. Dùng tên tài khoản viết thường. Chỉ dùng HTTPS với IP LAN, không chuyển hướng, không gửi ảnh. Ấn thông báo mở đúng phiếu sau đăng nhập. Khi đổi cấu hình kiểm tra lại các tệp dịch vụ có sẵn vì trình cài không ghi đè tệp môi trường.
+4. Khởi động nginx, ntfy, mediamtx và safecam. Truy cập HTTPS, kiểm tra đăng nhập, thiết lập lịch trực, kiểm tra quyền người dùng, hình đã che mặt, mất kết nối và đồng hồ. Trên một máy giám sát độc lập, chạy `python3 watch_camera.py https://<IP-LAN>`. Chuyển đầu ra ALERT và RECOVERED tới kênh trực kỹ thuật của trường. Không thể phát hiện mất điện toàn thiết bị chỉ bằng tiến trình trên chính máy đó.
 
-1. Gán IP tĩnh cho Jetson trên router trường (ví dụ `192.168.1.100`).
-2. Chỉnh tệp cấu hình dịch vụ:
-   ```bash
-   sudo nano /etc/childwatch/childwatch.env
-   ```
-   Điền 2 dòng quan trọng nhất:
-   ```env
-   SAFECAM_CAMERA_RTSP=rtsp://admin:<mat_khau>@192.168.1.50:554/Streaming/Channels/101
-   CHILDWATCH_PUBLIC_URL=http://192.168.1.100:8000
-   CHILDWATCH_NTFY_URL=http://127.0.0.1:8090/childwatch-cam01
-   CHILDWATCH_JETSON_NVDEC=true
-   ```
-3. Cập nhật `base-url` trong `/etc/childwatch/ntfy-server.yml`:
-   ```bash
-   sudo sed -i 's|http://127.0.0.1:8090|http://192.168.1.100:8090|g' /etc/childwatch/ntfy-server.yml
-   ```
-4. Khởi chạy cả 3 dịch vụ & kiểm tra trực tiếp:
-   ```bash
-   sudo systemctl restart ntfy.service mediamtx.service safecam.service
-   sudo bash /opt/childwatch-runtime/deploy/jetson/verify_jetson_live.sh
-   ```
+## 4. Cổng nghiệm thu tại thiết bị
 
----
+Chạy `sudo bash deploy/jetson/verify_jetson_live.sh`. Công cụ không tự gửi thông báo. Xác nhận đăng ký kênh và độ trễ với người nhận thử được cho phép. Đo ba vòng trên thiết bị thực, theo dõi `tegrastats` 24 giờ ở 25 W. Kiểm tra 12 hình/giây, RAM dưới 5,5 GB, nhiệt độ dưới 80 °C, khởi động lại dưới 10 giây, phát cảnh báo trong 3 giây, thông báo kỹ thuật sau 60 giây, nối lại sau mất mạng và phát bù đúng một lần. Đo độ trễ bên nhận độc lập với thời gian máy chủ trả lời.
 
-## 5. Kết Nối Điện Thoại & Máy Tính (100% LAN, Không Cần Internet)
-
-### A. Trên Điện Thoại Android / iOS (Nhận cảnh báo kể cả khi tắt màn hình)
-1. Kết nối điện thoại vào Wi-Fi nội bộ trường học (cùng mạng LAN với Jetson).
-2. Cài ứng dụng miễn phí **ntfy** (Google Play / App Store).
-3. Mở **ntfy** → bấm **`+`** → tích chọn **"Sử dụng máy chủ khác (Use another server)"**:
-   - **Server URL:** `http://192.168.1.100:8090`
-   - **Topic name:** `childwatch-cam01`
-   - Bấm **Subscribe** (cho phép quyền Thông báo / không giới hạn pin nền).
-4. **Kiểm tra ngay:** Vào `http://192.168.1.100:8000/training/` trên máy tính và bấm **"Gửi tin nhắn thử"** (hoặc chạy `curl -X POST http://127.0.0.1:8000/api/v1/notifications/test`). Điện thoại sẽ đổ chuông ngay lập tức!
-5. *(Khuyên dùng thêm)* Mở `http://192.168.1.100:8000/` bằng Chrome/Safari trên điện thoại → **Thêm vào màn hình chính (PWA)** để xem lại video mờ mặt & xác nhận sự kiện chỉ với 1 chạm.
-
-### B. Trên Máy Tính Phòng Giám Thị (Windows / Mac / Linux)
-- Mở trình duyệt tới `http://192.168.1.100:8000/` → bấm biểu tượng **Cài đặt ứng dụng (PWA)** trên thanh địa chỉ và bấm nút **"Bật chuông báo"** ở góc trên màn hình Giám sát.
-- Hoặc mở thêm tab `http://192.168.1.100:8090/childwatch-cam01` để nhận thông báo đẩy `ntfy` ngay trên máy tính.
-
-> **Lưu ý khi cần xem từ mạng 4G bên ngoài trường:** Không mở Port Forwarding cổng `8000` hay `8090` ra Internet; hãy cài **Tailscale VPN** trên Jetson và điện thoại được cấp quyền.
-
----
-
-## 6. Cổng Nghiệm Thu Gate 1 Trên Bo Mạch Jetson Thật (`tegrastats`)
-
-Theo dõi `sudo tegrastats --interval 1000` liên tục 24 giờ ở chế độ 1 Camera @ 12 FPS:
-- **RAM (`tegrastats`):** `< 5.5 GB / 8 GB`, không tăng dần qua đêm.
-- **Nhiệt độ SoC:** `< 80°C`.
-- **Khởi động lại dịch vụ sau lần build cache đầu tiên:** `< 10 giây` (nhờ `models/trt/ort_cache/`).
-- **Cảnh báo Fast-Path:** điện thoại nhận đẩy `ntfy` + ảnh mờ mặt `< 150 KB` trong `<= 3.0s`.
-- **Chịu lỗi camera:** rút dây mạng camera `>= 60s` → điện thoại nhận báo *"Cần kiểm tra tín hiệu camera"*; cắm lại → tự kết nối lại `<= 5s`.
+Trong Huấn luyện, chỉ xác nhận ngày học đã được đối chiếu. Hệ thống yêu cầu ít nhất một giờ có hình mỗi ngày tính theo mẫu 30 giây, đủ 14 ngày học, không còn hồ sơ cần đối chiếu, không có bỏ sót đã xác nhận và tối đa 8 báo đỏ giả. Mốc một giờ là giả định kiểm thử. Thời gian không quan sát được cần xác minh riêng. Cửa sổ bảy ngày của bản gợi ý độc lập với mốc 14 ngày. Không lấy các lượt kiểm thử trên PC thay cho hai giai đoạn này.

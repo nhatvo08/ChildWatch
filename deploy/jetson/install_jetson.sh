@@ -40,7 +40,7 @@ fi
 echo "=== [2/8] Installing minimal OS packages (ffmpeg, chrony, GStreamer tools; NO Node.js) ==="
 apt-get update -y
 apt-get install -y --no-install-recommends \
-  python3-venv python3-pip ffmpeg chrony curl ca-certificates tar
+  python3-venv python3-pip python3-opencv nginx ffmpeg chrony curl ca-certificates tar
 systemctl enable --now chrony || true
 chronyc tracking || true
 
@@ -87,6 +87,7 @@ sudo -u "${SERVICE_USER}" bash -lc "
   pip install --no-deps -e ./backend
 "
 
+sudo -u "${SERVICE_USER}" "${APP_DIR}/.venv/bin/python" -c "import cv2,re; assert re.search(r'GStreamer:\s+YES',cv2.getBuildInformation()), 'OpenCV requires GStreamer'; assert hasattr(cv2,'FaceDetectorYN')"
 echo "[INFO] Checking onnxruntime GPU/TensorRT providers inside .venv..."
 if ! sudo -u "${SERVICE_USER}" "${APP_DIR}/.venv/bin/python" -c "import onnxruntime as ort; p = ort.get_available_providers(); print('ORT providers:', p); assert 'CUDAExecutionProvider' in p or 'TensorrtExecutionProvider' in p" 2>/dev/null; then
   echo "[ACTION REQUIRED] onnxruntime-gpu for JetPack 6 is not yet installed in ${APP_DIR}/.venv."
@@ -100,7 +101,7 @@ if [[ ! -f /etc/childwatch/childwatch.env ]]; then
   cp "${APP_DIR}/deploy/jetson/env.example" /etc/childwatch/childwatch.env
   chown root:"${SERVICE_USER}" /etc/childwatch/childwatch.env
   chmod 640 /etc/childwatch/childwatch.env
-  echo "[ACTION REQUIRED] Edit /etc/childwatch/childwatch.env (SAFECAM_CAMERA_RTSP and CHILDWATCH_PUBLIC_URL)."
+  echo "[ACTION REQUIRED] Edit /etc/childwatch/childwatch.env (MTX_PATHS_CAM1_SOURCE and CHILDWATCH_PUBLIC_URL)."
 fi
 if [[ ! -f /etc/childwatch/ntfy-server.yml ]]; then
   cp "${APP_DIR}/deploy/jetson/ntfy/server.yml" /etc/childwatch/ntfy-server.yml
@@ -124,8 +125,8 @@ systemctl enable ntfy.service mediamtx.service safecam.service
 echo ""
 echo "[DONE] Jetson Orin Nano Super installation complete!"
 echo "Next steps:"
-echo "  1. Edit /etc/childwatch/childwatch.env (set SAFECAM_CAMERA_RTSP and your Jetson LAN IP in CHILDWATCH_PUBLIC_URL)."
-echo "  2. Edit /etc/childwatch/ntfy-server.yml (set base-url to http://<jetson-lan-ip>:8090)."
+echo "  1. Edit /etc/childwatch/childwatch.env (set MTX_PATHS_CAM1_SOURCE and your Jetson LAN IP in CHILDWATCH_PUBLIC_URL)."
+echo "  2. Edit /etc/childwatch/ntfy-server.yml (set base-url to https://<jetson-lan-ip>:8443)."
 echo "  3. Set Jetson to 25W/Super + headless multi-user.target:"
 echo "       sudo nvpmodel -m 2 && sudo jetson_clocks"
 echo "       sudo systemctl set-default multi-user.target"

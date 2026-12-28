@@ -2,7 +2,33 @@
 
 > Tài liệu này là hợp đồng duy nhất giữa **Backend (`backend/app/core/models.py`)** và **Frontend (`frontend/src/lib/types.ts`)**.
 > Mọi tên trường JSON bắt buộc tuân thủ **`snake_case` khớp 1:1** giữa Pydantic v2 và TypeScript.
-> Tổng cộng: **15 REST endpoints + 1 WebSocket (`WS /ws/live`)**.
+> 41 thao tác HTTP theo OpenAPI (gồm `/health`) và 1 WebSocket. 15 REST ban đầu và WebSocket giữ đường dẫn cũ. Phần mở rộng một camera bên dưới bổ sung phân quyền, xử lý sự cố và học có giám sát.
+
+### Quyền và dữ liệu camera
+
+Mọi API riêng tư trả 401 khi chưa xác thực, 403 khi thiếu quyền, 409 khi trạng thái xung đột và 422 khi đầu vào sai. Phiên cookie HttpOnly có hạn 8 giờ. Tài khoản quản trị cần mã TOTP. Không truyền khóa trên URL. Thay đổi hoặc khóa tài khoản hủy các phiên liên quan, gồm cả luồng đang xem. Chế độ thử không tài khoản chỉ dùng trên máy cục bộ. BGH đọc tổng hợp và sửa lịch. Quyền xem hình cấp riêng. Giám thị nhận và duyệt phiếu, quản trị viên khác người duyệt mới được sửa kết luận với lý do.
+
+Chỉ quản trị có quyền camera mới dùng các đường dẫn sau dưới `/api/v1/camera`.
+
+| Thao tác | Dữ liệu vào và đầu ra |
+|---|---|
+| GET | Trả geometry, policy, active, trial, compare, field, profile, pending, rows, excluded, withdrawn, purge, decision, quiet, training_available, shifted. Chưa có bản học thì active và trial là null. |
+| POST /geometry | polygons là danh sách đa giác lồi, points là bốn góc theo chiều kim đồng hồ từ trái trên hoặc mảng rỗng. Tọa độ trên ảnh 672×384, width_m và depth_m tính theo mét. Dừng luồng để lưu. Trả hình học đang áp dụng. |
+| POST /policy | consent, reference, minimum, move. Trả môi trường hiện hành và chính sách. Chuyển góc khi đã dừng luồng. Thu hồi quyền xóa các mẫu bổ sung. |
+| POST /normal/{sample}?accept=true | Xác nhận hoặc loại một mẫu thống kê chờ duyệt. Trả ok. |
+| POST /decision | action nhận train, approve, reject, rollback, reset, quiet, live hoặc attest. Bắt buộc reason, kèm day khi xác nhận ngày học. Trả action, actor, at, reason, version. Bộ hỗ trợ chỉ xếp ưu tiên ca vàng. |
+
+`ntp_offset_ms` nhận null khi không đo được. `sent_utc` là thời điểm tạo phiếu, mốc bàn giao thực tế nằm trong history. `privacy.clip_reason` và `learning_hint` có thể null. `environment` nhận diện góc nhìn. `related_by` là người báo có liên quan. `report=true` loại demo và sự cố kỹ thuật. Báo cáo có thêm waiting_delivery, last_attempt_utc, mỗi ngày thêm waiting_ack và observed_sec. Chi tiết thử nghiệm trong backend/tests/test_operations.py, test_temporal.py, test_adaptation.py và test_release.py.
+
+### Mở rộng vận hành một camera
+
+Tiền tố `/api/v1`. Các thao tác trả JSON. Ngày theo giờ Việt Nam, thời điểm truyền ISO 8601 có múi giờ.
+
+- GET /auth/me và POST /auth/login {username,password,otp?} trả {user,mode}. POST /auth/logout thu hồi cookie. Mode demo chỉ dùng nội bộ, token tương thích hoặc accounts. GET và POST /auth/users quản trị {username,role: admin|operator|board,enabled,camera_access,mfa}, khi ghi nhận thêm password và totp_secret nếu thay đổi. GET /audit?limit=50 trả {valid,entries:[{actor,action,target,result,at_utc}]}.
+- GET /auth/operators trả tên người trực. GET và POST /duty quản lý {id,starts_at,ends_at,primary,backup}. DELETE /duty/{id}. GET /reports?days=7 trả {days,rows,shadow_days,shadow_mode,model_version}. Mỗi ngày gồm day,total,red,yellow,confirmed_violence,playful,false_positive,pending,missed,overdue,acked_in_time,ack_due,limited,offline_sec.
+- GET /events/page lọc level,state (open,closed,overdue hoặc ReviewState),kind,start,end,origin,offset,limit. Trả {items,total,open_count,closed_count,summary}. GET /events/{id}, GET /events/{id}/history [{actor,at_utc,action,detail}]. POST /events/missed {onset_utc,event_kind,note}. POST review nhận thêm verified_kind, related và trạng thái uncertain. Đã nhận hoặc chưa chắc vẫn là ca mở, trừ khi tiếp nhận lỗi camera.
+- EventRecord thêm shadow_mode, is_demo, origin (manual hoặc camera), review thêm ack_by,ack_at_utc,reviewed_by,reviewed_at_utc,verified_kind (có thể null), overdue,escalated. Clip có thêm partial và clip_duration_sec. Telemetry thêm shadow_mode và last_frame_utc. Ảnh luôn được bảo vệ kể cả khi gửi anonymize_faces=false.
+- Các đường dẫn bổ sung trước đây gồm POST /stream/upload, GET /events/summary, GET /training/jobs, POST /training/jobs/{job_id}/stop, GET /notifications/status và POST /notifications/test.
 
 ---
 
@@ -11,8 +37,8 @@
 - **`AlertLevel`**: `"NORMAL" | "YELLOW_WATCH" | "YELLOW_REVIEW" | "RED_CONFIRMED" | "PLAY_VETOED"`
 - **`EventKind`**: `"fight" | "bullying_corner" | "fall" | "tamper"`
 - **`StreamSourceType`**: `"rtsp" | "webcam" | "video_file"`
-- **`ReviewState`**: `"pending" | "confirmed_violence" | "playful" | "false_positive" | "acknowledged"`
-- **`ClipState`**: `"building_async" | "ready" | "failed" | "purged"`
+- **`ReviewState`**: `"pending" | "confirmed_violence" | "playful" | "false_positive" | "acknowledged" | "uncertain"`
+- **`ClipState`**: `"building_async" | "ready" | "partial" | "failed" | "purged"`
 - **`TrainingJobType`**: `"download_dataset" | "extract_pose" | "train_2a_dyadgcn" | "train_2b_videomae_small" | "train_fusion" | "export_onnx"`
 - **`JobStatus`**: `"queued" | "running" | "completed" | "failed" | "stopped"`
 - **`ComputeDevice`**: `"auto" | "cuda" | "cpu"`
@@ -93,7 +119,7 @@
 
 ---
 
-## 4. Danh Sách Đầy Đủ 15 REST Endpoints + 1 WebSocket
+## 4. Nhóm 15 REST ban đầu và 1 WebSocket
 
 ### Nhóm A — Sức khỏe hệ thống & Telemetry Realtime
 
@@ -117,7 +143,7 @@
 | :---: | :--- | :--- | :--- | :--- |
 | 6 | `GET /api/v1/events` | Danh sách sự kiện từ SQLite queue (`runtime/events_queue.db`). | `?level=&limit=50` (`limit` trong `[1, 200]`) | `EventRecord[]` (mảng **Schema 1** sắp xếp mới nhất trước). |
 | 7 | `GET /api/v1/events/{event_id}/keyframe/{idx}` | Trả ảnh JPEG mờ mặt (`idx` chỉ nhận `0`, `1`, `2`; dung lượng `< 150 KB`). | Path: `event_id`, `idx` (`0..2`) | `image/jpeg` binary (`Cache-Control: no-store`). |
-| 8 | `GET /api/v1/events/{event_id}/clip` | Trả clip MP4 6s mờ mặt khi `clip_state == "ready"`. | Path: `event_id` | `video/mp4` binary (`409 Conflict` hoặc `404` nếu đang nén/chưa sẵn sàng). |
+| 8 | `GET /api/v1/events/{event_id}/clip` | Trả clip MP4 6s mờ mặt khi `protected_media` đúng và `clip_state` là `ready` hoặc `partial` (thiếu đoạn). | Path: `event_id` | `video/mp4` binary (`409 Conflict` hoặc `404` nếu đang nén/chưa sẵn sàng). |
 | 9 | `POST /api/v1/events/{event_id}/review` | Giáo viên/giám thị xác minh sự kiện để phục vụ audit & gắn nhãn huấn luyện. | `{ "review_state": "confirmed_violence" \| "playful" \| "false_positive" \| "acknowledged", "note": string }` | `EventRecord` đã cập nhật `review.review_state` và `review.training_label`. |
 
 ### Nhóm D — Training Studio & Quản lý Model (6 REST routes)
@@ -129,7 +155,7 @@
 | 12 | `POST /api/v1/training/jobs` | Tạo job chạy script huấn luyện/export tương ứng. | `{ "job_type": TrainingJobType, "epochs": int, "batch_size": int, "lr": float, "device": ComputeDevice }` | `{ "job_id": string, "job_type": TrainingJobType, "status": JobStatus, "created_at_utc": string }` |
 | 13 | `GET /api/v1/training/jobs/{job_id}` | Theo dõi trạng thái job, log rút gọn (`tail_logs`), chỉ số theo epoch và đường dẫn checkpoint. | Path: `job_id` | `{ "job_id": string, "job_type": TrainingJobType, "status": JobStatus, "progress": float, "epoch_metrics": [...], "tail_logs": string[], "checkpoint_path": string \| null, "exit_code": int \| null }` |
 | 14 | `GET /api/v1/training/models` | Liệt kê checkpoint/ONNX cục bộ kèm số liệu đo thật từ `runtime/benchmark_results.json` (không bịa số khi chưa có file). | Không | `{ "active_model_id": string \| null, "benchmark_available": bool, "models": [...], "benchmark": object \| null }` |
-| 15 | `POST /api/v1/training/models/activate` | Đổi nóng model đang nạp trong worker demo. | `{ "model_id": string }` | `{ "active_model_id": string, "reloaded": bool, "message": string }` |
+| 15 | `POST /api/v1/training/models/activate` | Chỉ nạp khi đã dừng nguồn. Chấp nhận `dual_stream_onnx`, `motion_fallback`, `pose_fallback`. Đổi lỗi trả 409. | `{ "model_id": string }` | `{ "active_model_id": string, "reloaded": bool, "message": string }` |
 
 ---
 

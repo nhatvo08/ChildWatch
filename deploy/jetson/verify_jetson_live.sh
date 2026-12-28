@@ -58,15 +58,10 @@ HEALTH_JSON="$(curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null |
 if [[ -n "${HEALTH_JSON}" ]]; then
   ok "FastAPI /health responded on :8000"
   echo "       ${HEALTH_JSON}"
-  if echo "${HEALTH_JSON}" | grep -q '"onnx":true'; then
-    ok "All 4 ONNX models detected"
+  if python3 "$(dirname "$0")/gate.py" <<< "$HEALTH_JSON"; then
+    ok "Verified all components"
   else
-    fail "Missing ONNX models in /health"
-  fi
-  if echo "${HEALTH_JSON}" | grep -Eq 'TensorrtExecutionProvider|CUDAExecutionProvider'; then
-    ok "GPU/TensorRT execution provider active"
-  else
-    warn "Running on CPUExecutionProvider — install NVIDIA JetPack 6 onnxruntime-gpu wheel!"
+    fail "Runtime evidence incomplete"
   fi
 else
   fail "FastAPI /health unreachable on http://127.0.0.1:8000/health"
@@ -79,11 +74,15 @@ else
   fail "Self-hosted ntfy server unreachable on :8090"
 fi
 
-TEST_RES="$(curl -fsS --max-time 8 -X POST http://127.0.0.1:8000/api/v1/notifications/test 2>/dev/null || true)"
-if echo "${TEST_RES}" | grep -q '"ok":true'; then
-  ok "Live test push delivered to LAN ntfy! Check your phone/PC ntfy app now."
+DISK="$(findmnt -no SOURCE -T /opt/childwatch-runtime/runtime)"
+if lsblk -sno TYPE "$DISK" | grep -qw crypt; then
+  ok "Encrypted storage"
 else
-  warn "Live test push did not report ok=true: ${TEST_RES}"
+  fail "Runtime disk encryption not verified"
+fi
+if ! grep -qi '25W' <<< "${PWR:-}"; then fail "25W not verified"; fi
+if ! curl --fail --silent --max-time 5 "https://$(hostname -I | awk '{print $1}')/health" >/dev/null; then
+  fail "TLS with trusted certificate not verified"
 fi
 
 # 7. LAN IP reminder for Phone/PC onboarding
@@ -91,9 +90,7 @@ LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo "========================================================================"
 echo " Summary: PASS=${PASS_CNT} | WARN=${WARN_CNT} | FAIL=${FAIL_CNT}"
 echo "------------------------------------------------------------------------"
-echo " Web App / PWA (PC & Phone): http://${LAN_IP:-<jetson-ip>}:8000/"
-echo " LAN ntfy Server (Phone App): http://${LAN_IP:-<jetson-ip>}:8090"
-echo " LAN ntfy Topic             : childwatch-cam01"
+echo " HTTPS portal: https://${LAN_IP:-<jetson-ip>}/"
 echo "========================================================================"
 
 if [[ "${FAIL_CNT}" -gt 0 ]]; then

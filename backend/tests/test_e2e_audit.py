@@ -1,7 +1,7 @@
 """E2E audit tests for ChildWatch (EPIC-05 + EPIC-06):
-  1. Zero technical jargon / model names / raw enums / API paths in '/' and '/events' UI source.
-  2. FastAPI static serving of '/', '/events/', '/training/' from frontend/out/.
-  3. Clean Jetson runtime packaging without training/datasets/node_modules/.venv.
+1. Zero technical jargon / model names / raw enums / API paths in '/' and '/events' UI source.
+2. FastAPI static serving of '/', '/events/', '/training/' from frontend/out/.
+3. Clean Jetson runtime packaging without training/datasets/node_modules/.venv.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ def test_fastapi_serves_all_three_static_pages() -> None:
         assert health.status_code == 200
         assert health.json()["frontend_out_mounted"] is True
 
-        for route in ("/", "/events/", "/training/"):
+        for route in ("/", "/events/", "/training/", "/accounts/", "/reports/"):
             resp = client.get(route)
             assert resp.status_code == 200, f"Route {route} failed with {resp.status_code}"
             assert "text/html" in resp.headers.get("content-type", "")
@@ -90,8 +90,12 @@ def test_jetson_packager_excludes_dev_and_training_dirs(tmp_path: Path) -> None:
 
     with tarfile.open(archive, "r:gz") as tf:
         names = tf.getnames()
+    for route in ("accounts", "reports", "training", "events"):
+        assert f"childwatch-runtime/frontend/out/{route}/index.html" in names
     for name in names:
-        assert "/training/" not in name
+        assert not name.startswith("childwatch-runtime/training/")
+        assert "/backend/training/" not in name
+        assert "/.env" not in name
         assert "/datasets/" not in name
         assert "node_modules" not in name
         assert ".venv" not in name
@@ -144,4 +148,3 @@ def test_real_demo_clips_dual_stream_e2e() -> None:
             r_stop = client.post("/api/v1/stream/stop")
             assert r_stop.status_code == 200
             assert r_stop.json()["stream_running"] is False
-

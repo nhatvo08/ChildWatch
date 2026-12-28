@@ -18,7 +18,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import threading
 import time
 from collections import deque
@@ -30,6 +29,7 @@ import cv2
 import numpy as np
 import psutil
 
+from backend.app.ai.temporal import Evidence, Observations, fused_probability
 from backend.app.ai.co_walking_veto import CoWalkingVeto
 from backend.app.ai.dyad_tracker import DyadTracker, PersonPose
 from backend.app.ai.privacy_blur import DoubleFaceBlur, encode_keyframe_jpeg
@@ -182,6 +182,7 @@ def _encode_mp4_worker(
     event_id: str,
     db: EventDatabase,
     on_updated: Any | None = None,
+    full: bool = True,
 ) -> None:
     """Background low-priority worker encoding browser-playable H.264 (yuv420p + faststart) MP4."""
     try:
@@ -271,7 +272,12 @@ def _encode_mp4_worker(
                     break
 
         if encoded_ok:
-            updated = db.update_clip_state(event_id, "ready", f"/api/v1/events/{event_id}/clip")
+            updated = db.update_clip_state(
+                event_id,
+                "ready" if full else "partial",
+                f"/api/v1/events/{event_id}/clip",
+                round(len(frames) / safe_fps, 2),
+            )
         else:
             updated = db.update_clip_state(event_id, "failed", None)
         if on_updated and updated is not None:
@@ -386,7 +392,8 @@ class _ModelBackend:
         self.model_version: str = "safecam-a-smoke-fallback"
         self._tier2b_sem = threading.Semaphore(1)
         self._tier2b_cache_lock = threading.Lock()
-        self._tier2b_scores: dict[tuple[int, int], float] = {}
+        self._tier2b_scores: dict[tuple[int, int], tuple[float, float, float, float]] = {}
+        self._generation = 0
 
         self._ort_providers: list[Any] = ["CPUExecutionProvider"]
         self._ort_provider_names: list[str] = ["CPUExecutionProvider"]
@@ -452,12 +459,8 @@ class _ModelBackend:
                         str(model_file), sess_options=sess_opts, providers=self._ort_providers
                     )
                 except Exception:
-                    fallback = [
-                        p[0] if isinstance(p, tuple) else p for p in self._ort_providers
-                    ]
-                    return ort.InferenceSession(
-                        str(model_file), sess_options=sess_opts, providers=fallback
-                    )
+                    fallback = [p[0] if isinstance(p, tuple) else p for p in self._ort_providers]
+                    return ort.InferenceSession(str(model_file), sess_options=sess_opts, providers=fallback)
 
             dyad_path = resolve_safe_path(self.config.pipeline.dyadgcn_onnx, self.paths.repo_root)
             if dyad_path.is_file():
@@ -505,9 +508,7 @@ class _ModelBackend:
                         str(pose_onnx), sess_options=sess_opts, providers=self._ort_providers
                     )
                 except Exception:
-                    fallback = [
-                        p[0] if isinstance(p, tuple) else p for p in self._ort_providers
-                    ]
+                    fallback = [p[0] if isinstance(p, tuple) else p for p in self._ort_providers]
                     self._pose_ort = ort.InferenceSession(
                         str(pose_onnx), sess_options=sess_opts, providers=fallback
                     )
@@ -589,14 +590,24 @@ class _ModelBackend:
                     break
 
     def reset_tracking(self) -> None:
+        self._generation += 1
         self._pose_tracker.reset()
         with self._tier2b_cache_lock:
             self._tier2b_scores.clear()
 
-    def reload_with_model(self, model_id: str) -> tuple[bool, str]:
-        self._load_available_models()
+    def select(self, model_id):
+        if model_id == "motion_fallback":
+            self._pose_ort = self._pose_yolo = self._dyad_ort = self._vmae_ort = None
+        elif model_id == "pose_fallback" and (self._pose_ort is not None or self._pose_yolo is not None):
+            self._dyad_ort = self._vmae_ort = None
+        elif model_id == "dual_stream_onnx" and self.mode == model_id and self._pose_ort is not None:
+            return True
+        else:
+            return False
+        self.mode = "smoke_test_" + model_id
+        self.model_version = "demo-" + model_id
         self.active_model_id = model_id
-        return True, f"Model '{model_id}' activated in mode '{self.mode}'."
+        return True
 
     def infer_pose(self, frame: np.ndarray, timestamp_sec: float) -> list[PersonPose]:
         """Run YOLO26s-pose (672x384) via pure ONNXRuntime or Ultralytics + IoU tracker."""
@@ -641,14 +652,10 @@ class _ModelBackend:
                     kpts = r0.keypoints
                     if boxes is not None and len(boxes) > 0:
                         xyxy = boxes.xyxy.cpu().numpy()
-                        box_tuples = [
-                            (float(b[0]), float(b[1]), float(b[2]), float(b[3])) for b in xyxy
-                        ]
+                        box_tuples = [(float(b[0]), float(b[1]), float(b[2]), float(b[3])) for b in xyxy]
                         tids = self._pose_tracker.assign(box_tuples)
                         kpts_data = (
-                            kpts.data.cpu().numpy()
-                            if kpts is not None and kpts.data is not None
-                            else None
+                            kpts.data.cpu().numpy() if kpts is not None and kpts.data is not None else None
                         )
                         for idx, box in enumerate(box_tuples):
                             kp = (
@@ -671,7 +678,15 @@ class _ModelBackend:
             self._pose_lock.release()
         return []
 
-    def _run_tier2b_async(self, pair_id: tuple[int, int], frames_16: list[np.ndarray]) -> None:
+    def _run_tier2b_async(
+        self,
+        pair_id: tuple[int, int],
+        frames_16: list[np.ndarray],
+        generation: int,
+        started: float,
+        margin_a: float,
+        occ: float,
+    ) -> None:
         try:
             clip = np.stack(frames_16[-16:], axis=0)
             clip = clip.astype(np.float32) / 255.0
@@ -686,7 +701,14 @@ class _ModelBackend:
                 ex = np.exp(logits - np.max(logits))
                 prob = float(ex[1] / np.sum(ex))
             with self._tier2b_cache_lock:
-                self._tier2b_scores[pair_id] = prob
+                if self._generation == generation:
+                    margin = val if logits.size == 1 else float(logits[1] - logits[0])
+                    self._tier2b_scores[pair_id] = (
+                        float(1 / (1 + np.exp(-np.clip(margin_a, -40, 40)))),
+                        prob,
+                        fused_probability(margin_a, margin, occ, self._fusion_cfg),
+                        started,
+                    )
         except Exception:
             pass
         finally:
@@ -702,13 +724,14 @@ class _ModelBackend:
     ) -> tuple[float, float, float]:
         """Return (score_2a, score_2b, fusion_score) in [0, 1] without blocking MJPEG."""
         s2a: float | None = None
-        s2b: float | None = None
+        margin_a = None
 
         if self._dyad_ort is not None and dyad_tensor is not None:
             try:
                 inp_name = self._dyad_ort.get_inputs()[0].name
                 x = np.expand_dims(dyad_tensor, axis=0).astype(np.float32)
                 logits = self._dyad_ort.run(None, {inp_name: x})[0][0]
+                margin_a = float(logits.reshape(-1)[0]) if logits.size == 1 else float(logits[1] - logits[0])
                 if logits.ndim == 0 or len(logits) == 1:
                     val = float(logits.reshape(-1)[0])
                     s2a = float(1.0 / (1.0 + np.exp(-val)))
@@ -718,47 +741,34 @@ class _ModelBackend:
             except Exception:
                 s2a = None
 
-        if self._vmae_ort is not None and roi_frames_16 and len(roi_frames_16) >= 16:
+        if self._vmae_ort is not None and margin_a is not None and roi_frames_16 and len(roi_frames_16) >= 16:
             if self._tier2b_sem.acquire(blocking=False):
                 threading.Thread(
                     target=self._run_tier2b_async,
-                    args=(pair_id, list(roi_frames_16[-16:])),
+                    args=(
+                        pair_id,
+                        list(roi_frames_16[-16:]),
+                        self._generation,
+                        time.monotonic(),
+                        margin_a,
+                        occlusion_ratio,
+                    ),
                     name="tier2b-videomae-small",
                     daemon=True,
                 ).start()
-            with self._tier2b_cache_lock:
-                s2b = self._tier2b_scores.get(pair_id)
 
-        if s2a is None and s2b is None:
-            base = float(np.clip(fallback_motion_energy, 0.0, 0.88))
-            return round(base, 4), round(base, 4), round(base, 4)
+        if self._vmae_ort is not None:
+            return round(s2a or 0.0, 4), 0.0, 0.0
+        if s2a is not None:
+            return s2a, 0.0, s2a
+        base = float(np.clip(fallback_motion_energy, 0, 0.88))
+        return round(base, 4), round(base, 4), round(base, 4)
 
-        val_2a = s2a if s2a is not None else (s2b or 0.0)
-        # In Dual-Stream mode, wait for Tier 2B VideoMAE-v2-Small confirmation instead of
-        # letting high-FPR skeleton-only scores trigger false alerts before 16 RGB frames are scored.
-        if self._vmae_ort is not None and s2b is None:
-            return round(val_2a, 4), 0.0, round(0.35 * val_2a, 4)
-
-        val_2b = s2b if s2b is not None else val_2a
-
-        base_b = float(self._fusion_cfg.get("beta", 0.55))
-        slope = float(self._fusion_cfg.get("occlusion_slope", 0.35))
-        w_b = float(np.clip(base_b + slope * occlusion_ratio, 0.15, 0.90))
-        w_a = 1.0 - w_b
-        temp = max(0.1, float(self._fusion_cfg.get("temperature", 1.0)))
-        fused = float(np.clip((w_a * val_2a + w_b * val_2b) / temp, 0.0, 1.0))
-        return round(val_2a, 4), round(val_2b, 4), round(fused, 4)
-
-
-def _detect_fall_channel(persons: list[PersonPose]) -> bool:
-    """Channel F heuristic: detect person lying horizontally with low torso ratio."""
-    for p in persons:
-        x1, y1, x2, y2 = p.bbox
-        w = max(1.0, x2 - x1)
-        h = max(1.0, y2 - y1)
-        if w / h >= 1.55 and h <= 160.0:
-            return True
-    return False
+    def completed(self, now):
+        """Consume each RGB result once with its original skeleton, even if the pair separated."""
+        with self._tier2b_cache_lock:
+            ready, self._tier2b_scores = self._tier2b_scores, {}
+        return {pid: value for pid, value in ready.items() if now - value[3] <= 6.0}
 
 
 class CameraPipelineWorker:
@@ -776,6 +786,9 @@ class CameraPipelineWorker:
         self.paths = paths
         self.zone_mask = zone_mask
         self.db = db
+        from backend.app.core.adaptation import Companion
+
+        self.companion = Companion(db)
         self.notifier = notifier
 
         yunet_path = resolve_safe_path(config.privacy.yunet_onnx, paths.repo_root)
@@ -820,15 +833,21 @@ class CameraPipelineWorker:
         self._tamper_ok: bool = True
         self._latest_event: EventRecord | None = None
         self._last_event_time: float = 0.0
+        self._last_kind_time = {}
         self._tamper_bad_since: float | None = None
         self._last_tamper_alert_time: float = 0.0
         self._event_seq: int = 0
         self._nvdec_active: bool = False
+        self._unexpected_stop = False
 
         # Rolling ring buffers for Fast-Path 3 keyframes + 6s Async MP4
         max_ring = max(12, int(config.camera.fps * config.privacy.async_mp4_duration_sec))
         self._blurred_ring: deque[np.ndarray] = deque(maxlen=max_ring)
         self._pair_roi_ring: dict[tuple[int, int], deque[np.ndarray]] = {}
+        self.evidence = Evidence()
+        self.observations = Observations()
+        self.last_frame_utc = None
+        self.last_progress = time.monotonic()
         self._prev_gray: np.ndarray | None = None
 
     @staticmethod
@@ -875,7 +894,15 @@ class CameraPipelineWorker:
         fall_channel_enabled: bool = True,
     ) -> dict[str, Any]:
         capture_target = self._validate_source(source_type, source_uri)
+        if (
+            source_type != "video_file"
+            and self.backend.mode.startswith("smoke_test")
+            and os.getenv("CHILDWATCH_SCHOOL_MODE") == "1"
+        ):
+            raise ValueError("Không chạy mô hình thử trên camera trường.")
         self.stop()
+        if self._thread is not None and self._thread.is_alive():
+            raise ValueError("Nguồn trước đang ngắt kết nối.")
 
         # Pre-open capture and immediately render frame 0 blurred so first frame displays in <50ms
         initial_cap: cv2.VideoCapture | None = None
@@ -887,7 +914,7 @@ class CameraPipelineWorker:
                 if ok0 and fr0 is not None:
                     tw, th = self.config.pipeline.input_size
                     fr0_res = cv2.resize(fr0, (tw, th), interpolation=cv2.INTER_LINEAR)
-                    blur0 = self.privacy_blur.blur_frame(fr0_res, anonymize=bool(anonymize_faces)).frame
+                    blur0 = self.privacy_blur.blur_frame(fr0_res, anonymize=True).frame
                     ok_e, enc0 = cv2.imencode(".jpg", blur0, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
                     if ok_e:
                         first_jpeg = enc0.tobytes()
@@ -900,10 +927,23 @@ class CameraPipelineWorker:
         with self._lock:
             self._source_type = source_type
             self._source_uri = safe_uri
-            self._anonymize_faces = bool(anonymize_faces)
+            self._anonymize_faces = True
             self._fall_channel_enabled = bool(fall_channel_enabled)
             self._stop_event.clear()
             self._running = True
+            self._unexpected_stop = False
+            self.last_progress = time.monotonic()
+            self.dyad_tracker._tracks.clear()
+            self.dyad_tracker._tubes.clear()
+            self.evidence = Evidence()
+            self.observations = Observations()
+            self.companion.scene = None
+            self.last_frame_utc = None
+            self._latest_event = None
+            self._tamper_bad_since = None
+            self._last_event_time = 0
+            self._last_kind_time.clear()
+            self._tamper_ok = True
             self._blurred_ring.clear()
             self._pair_roi_ring.clear()
             self._prev_gray = None
@@ -911,9 +951,7 @@ class CameraPipelineWorker:
             self.backend.reset_tracking()
             self._latest_jpeg = first_jpeg
             self._tier_active = (
-                "TIER_2_DUAL_STREAM"
-                if self.backend.mode == "dual_stream_onnx"
-                else "TIER_1_SMOKE_FALLBACK"
+                "TIER_2_DUAL_STREAM" if self.backend.mode == "dual_stream_onnx" else "TIER_1_SMOKE_FALLBACK"
             )
 
         self._thread = threading.Thread(
@@ -932,11 +970,13 @@ class CameraPipelineWorker:
 
     def stop(self) -> dict[str, Any]:
         self._stop_event.set()
+        self._unexpected_stop = False
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=3.0)
         with self._lock:
-            self._thread = None
+            if thread is None or not thread.is_alive():
+                self._thread = None
             self._running = False
             self._fps_actual = 0.0
             self._tier_active = "TIER_0_IDLE"
@@ -947,7 +987,13 @@ class CameraPipelineWorker:
         return {"stream_running": False, "stopped_at_utc": utc_now_iso()}
 
     def activate_model(self, model_id: str) -> tuple[bool, str]:
-        return self.backend.reload_with_model(model_id)
+        if self._running or (self._thread and self._thread.is_alive()):
+            return False, "Dừng camera trước khi đổi cấu hình."
+        candidate = _ModelBackend(self.config, self.paths)
+        if not candidate.select(model_id):
+            return False, "Không nạp đủ thành phần. Giữ nguyên bản đang dùng."
+        self.backend = candidate
+        return True, "Đã nạp " + model_id
 
     def get_latest_jpeg(self) -> bytes:
         with self._lock:
@@ -975,6 +1021,8 @@ class CameraPipelineWorker:
                 tamper_ok=self._tamper_ok,
                 device_health=health,
                 latest_event=self._latest_event,
+                shadow_mode=self.config.device.shadow_mode,
+                last_frame_utc=self.last_frame_utc,
             )
 
     def _check_tamper(self, frame: np.ndarray) -> bool:
@@ -984,7 +1032,7 @@ class CameraPipelineWorker:
         mean_val = float(np.mean(gray))
         if std_val < 5.0 or mean_val < 8.0 or mean_val > 248.0:
             return False
-        return True
+        return self.observations.scene(gray)
 
     def sync_event_update(self, updated: EventRecord) -> None:
         """Keep in-memory latest_event synchronized after async MP4 or teacher review."""
@@ -995,6 +1043,15 @@ class CameraPipelineWorker:
     def _on_clip_updated(self, updated: EventRecord) -> None:
         self.sync_event_update(updated)
 
+    def _encode(self, eid, frames, fps, full):
+        path = self.db.event_media_dir(eid) / "clip.mp4"
+        threading.Thread(
+            target=_encode_mp4_worker,
+            args=(frames, path, fps, eid, self.db, self._on_clip_updated, full),
+            name="mp4-" + eid,
+            daemon=True,
+        ).start()
+
     def _emit_event(
         self,
         level: AlertLevel,
@@ -1002,11 +1059,24 @@ class CameraPipelineWorker:
         scores: EventScores,
         face_blurred_ratio: float,
         onset_iso: str,
+        frame_time: float | None = None,
     ) -> EventRecord | None:
         # Enforce Config A yellow_daily_cap to prevent teacher alert fatigue (never suppresses RED/fall).
-        if level == "YELLOW_REVIEW":
+        if (
+            level == "YELLOW_REVIEW"
+            and event_kind not in ("tamper", "fall")
+            and self._source_type != "video_file"
+        ):
             today_yellow = self.db.count_events_today("YELLOW_REVIEW")
             if today_yellow >= self.config.ops.yellow_daily_cap:
+                from backend.app.core.db import VN
+
+                with self.db.tx() as c:
+                    c.execute(
+                        "INSERT INTO daily(day,limited) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET limited=limited+1",
+                        (str(datetime.now(VN).date()),),
+                    )
+                self._last_event_time = time.monotonic()
                 return None
 
         now = time.monotonic()
@@ -1016,7 +1086,7 @@ class CameraPipelineWorker:
             db_next = self.db.next_sequence_for_prefix(prefix)
             self._event_seq = max(self._event_seq + 1, db_next)
             seq = self._event_seq
-            frames_snapshot = list(self._blurred_ring)
+            frames_snapshot = list(self._blurred_ring) if event_kind != "tamper" else []
 
         event_id = f"{prefix}{seq:04d}"
         media_dir = self.db.event_media_dir(event_id)
@@ -1039,7 +1109,9 @@ class CameraPipelineWorker:
             "tamper": f"Cần kiểm tra tín hiệu camera tại {self.config.camera.name}",
         }
 
-        clip_state: Any = "building_async" if (self.config.privacy.async_mp4_enabled and frames_snapshot) else "failed"
+        clip_state: Any = (
+            "building_async" if (self.config.privacy.async_mp4_enabled and frames_snapshot) else "failed"
+        )
         record = EventRecord(
             event_id=event_id,
             device_id=self.config.device.device_id,
@@ -1052,7 +1124,7 @@ class CameraPipelineWorker:
             timestamps=EventTimestamps(
                 onset_utc=onset_iso,
                 sent_utc=utc_now_iso(),
-                ntp_offset_ms=0,
+                ntp_offset_ms=getattr(self, "_offset_ms", None),
             ),
             review=EventReview(
                 ack_deadline_sec=self.config.ops.ack_deadline_sec,
@@ -1064,37 +1136,32 @@ class CameraPipelineWorker:
                 face_blur_method=self.config.privacy.face_blur_method,
                 face_blurred_ratio=round(float(np.clip(face_blurred_ratio, 0.0, 1.0)), 4),
                 keyframes=kf_urls,
+                protected_media=True,
                 clip_state=clip_state,
                 clip_url=None,
                 auto_purge_days=self.config.privacy.auto_purge_days,
             ),
             model_version=self.backend.model_version,
+            is_demo=self._source_type == "video_file",
+            shadow_mode=self.config.device.shadow_mode,
         )
+        if self.observations.shifted or not self._tamper_ok:
+            record.environment = self.companion.policy["environment"]
+        else:
+            self.companion.annotate(record)
         self.db.insert_event(record)
 
         if self.config.privacy.async_mp4_enabled and frames_snapshot:
-            clip_path = media_dir / "clip.mp4"
-            threading.Thread(
-                target=_encode_mp4_worker,
-                args=(
-                    frames_snapshot,
-                    clip_path,
-                    float(self.config.camera.fps),
-                    event_id,
-                    self.db,
-                    self._on_clip_updated,
-                ),
-                name=f"mp4-{event_id}",
-                daemon=True,
-            ).start()
+            if self._running:
+                self.evidence.begin(event_id, now if frame_time is None else frame_time)
+            else:
+                fps = float(self.config.camera.fps)
+                self._encode(event_id, frames_snapshot, fps, len(frames_snapshot) >= 6 * fps)
 
         with self._lock:
             self._latest_event = record
-            self._last_event_time = now
-
-        if self.notifier is not None:
-            kf0_path = media_dir / "kf_0.jpg"
-            self.notifier.notify_event_async(record, kf0_path if kf0_path.is_file() else None)
+            if event_kind != "tamper":
+                self._last_event_time = now
         return record
 
     def _open_capture(self, capture_target: int | str, source_type: StreamSourceType) -> cv2.VideoCapture:
@@ -1179,11 +1246,16 @@ class CameraPipelineWorker:
         total_frames = 0
         fail_streak = 0
         reconnect_backoff = 1.0
+        pending = {}
+        source_frame = 0
+        next_sample = 0.0
+        file_fps = cap.get(cv2.CAP_PROP_FPS) if source_type == "video_file" else 0.0
         fps_window_start = time.monotonic()
 
         try:
             while not self._stop_event.is_set():
                 loop_start = time.monotonic()
+                self.last_progress = time.monotonic()
                 ok, raw_frame = cap.read() if cap.isOpened() else (False, None)
                 if not ok or raw_frame is None:
                     if source_type == "video_file":
@@ -1195,9 +1267,7 @@ class CameraPipelineWorker:
                             self._tamper_ok = False
                             self._fps_actual = 0.0
                             self._tier_active = "TIER_0_RECONNECTING"
-                            self._latest_jpeg = self._make_placeholder_jpeg(
-                                "Dang ket noi lai camera..."
-                            )
+                            self._latest_jpeg = self._make_placeholder_jpeg("Dang ket noi lai camera...")
                         self._maybe_emit_tamper_alert(time.monotonic(), tamper_ok=False)
                         cap.release()
                         if self._stop_event.wait(timeout=reconnect_backoff):
@@ -1208,6 +1278,13 @@ class CameraPipelineWorker:
                     else:
                         self._stop_event.wait(timeout=0.05)
                     continue
+
+                if file_fps > 0:
+                    media_time = source_frame / file_fps
+                    source_frame += 1
+                    if media_time < next_sample:
+                        continue
+                    next_sample += 1.0 / min(file_fps, active_fps)
 
                 if fail_streak > 0 or reconnect_backoff > 1.0:
                     fail_streak = 0
@@ -1226,6 +1303,7 @@ class CameraPipelineWorker:
                             self._latest_jpeg = enc_q.tobytes()
                 now_sec = time.monotonic()
                 onset_iso = utc_now_iso()
+                self.last_frame_utc = onset_iso
 
                 # Tier 0: periodic tamper check
                 if now_sec - last_tamper_check >= self.config.ops.tamper_check_interval_sec:
@@ -1259,10 +1337,14 @@ class CameraPipelineWorker:
 
                 # Tier 2 + Tier 3 evaluation
                 current_level: AlertLevel = "NORMAL"
+                persons = self.dyad_tracker._filter_excluded(persons)
+                # File playback can run much slower than the recording. Fall speed must use source time.
+                pose_time = media_time if file_fps > 0 else now_sec
+                fallen_since = self.observations.fall(persons, pose_time)
                 fall_hit = (
                     self._fall_channel_enabled
                     and self.config.pipeline.channels.fall_rule_F
-                    and _detect_fall_channel(persons)
+                    and fallen_since is not None
                 )
 
                 top_scores = EventScores(
@@ -1276,48 +1358,107 @@ class CameraPipelineWorker:
                 if fall_hit:
                     current_level = "RED_CONFIRMED"
                     triggered_kind = "fall"
+                    onset_iso = datetime.fromtimestamp(
+                        time.time() - (pose_time - fallen_since), timezone.utc
+                    ).isoformat()
                     top_scores = EventScores(
                         dyad_gcn=0.0,
                         videomae_small=0.0,
                         fusion_score=0.90,
                         co_walking_veto=False,
                     )
-                elif pairs:
-                    top_pair = pairs[0]
-                    pid = top_pair.pair_id
-                    roi_box = self.dyad_tracker.get_pair_roi_bbox(pid, target_w, target_h)
-                    if roi_box is not None:
-                        rx1, ry1, rx2, ry2 = roi_box
-                        crop = cv2.cvtColor(frame[ry1:ry2, rx1:rx2], cv2.COLOR_BGR2RGB)
-                        crop_224 = cv2.resize(crop, (224, 224), interpolation=cv2.INTER_LINEAR)
-                        buf = self._pair_roi_ring.setdefault(pid, deque(maxlen=16))
-                        buf.append(crop_224)
+                elif pairs or pending or self.backend._tier2b_scores:
+                    start = total_frames % max(1, len(pairs))
+                    results = self.backend.completed(now_sec)
+                    current_ids = {p.pair_id for p in pairs}
+                    for k, value in results.items():
+                        if k not in pending or value[2] > pending[k][2]:
+                            pending[k] = value
+                    # Missing tracks must finish their observation window, without inventing motion.
+                    for k in list(pending):
+                        if k in current_ids:
+                            continue
+                        ax, bx, fx, when = pending[k]
+                        if now_sec - when > 8 or fx < self.co_walking_veto.yellow_threshold:
+                            del pending[k]
+                            continue
+                        verdict = self.co_walking_veto.evaluate(k, fx, now_sec, (0.0, 0.0), (0.0, 0.0), 0.0)
+                        if verdict.alert_level != "YELLOW_WATCH":
+                            del pending[k]
+                        if (
+                            verdict.alert_level in ("RED_CONFIRMED", "YELLOW_REVIEW")
+                            and fx > top_scores.fusion_score
+                        ):
+                            current_level = verdict.alert_level
+                            triggered_kind = "fight"
+                            top_scores = EventScores(dyad_gcn=ax, videomae_small=bx, fusion_score=fx)
+                            onset_iso = datetime.fromtimestamp(
+                                time.time() - (now_sec - when), timezone.utc
+                            ).isoformat()
+                    for top_pair in pairs[start:] + pairs[:start]:
+                        pid = top_pair.pair_id
+                        roi_box = self.dyad_tracker.get_pair_roi_bbox(pid, target_w, target_h)
+                        if roi_box is not None:
+                            rx1, ry1, rx2, ry2 = roi_box
+                            crop = cv2.cvtColor(frame[ry1:ry2, rx1:rx2], cv2.COLOR_BGR2RGB)
+                            crop_224 = cv2.resize(crop, (224, 224), interpolation=cv2.INTER_LINEAR)
+                            buf = self._pair_roi_ring.setdefault(pid, deque(maxlen=16))
+                            buf.append(crop_224)
 
-                    s2a, s2b, fused = self.backend.score_dyad(
-                        pair_id=pid,
-                        dyad_tensor=self.dyad_tracker.get_dyad_tensor(pid),
-                        roi_frames_16=list(self._pair_roi_ring.get(pid, ())),
-                        occlusion_ratio=top_pair.occlusion_ratio,
-                        fallback_motion_energy=min(0.85, 0.45 * motion_energy + 0.5 * top_pair.priority_score),
-                    )
-                    decision = self.co_walking_veto.evaluate(
-                        pair_id=pid,
-                        fusion_score=fused,
-                        timestamp_sec=now_sec,
-                        vel_a=top_pair.velocities[0],
-                        vel_b=top_pair.velocities[1],
-                        normalized_distance=top_pair.normalized_distance,
-                        fall_detected=False,
-                    )
-                    current_level = decision.alert_level
-                    top_scores = EventScores(
-                        dyad_gcn=s2a,
-                        videomae_small=s2b,
-                        fusion_score=fused,
-                        co_walking_veto=decision.co_walking_veto,
-                    )
-                    if current_level in ("YELLOW_REVIEW", "RED_CONFIRMED"):
-                        triggered_kind = "fight"
+                        s2a, s2b, fused = self.backend.score_dyad(
+                            pair_id=pid,
+                            dyad_tensor=self.dyad_tracker.get_dyad_tensor(pid),
+                            roi_frames_16=list(self._pair_roi_ring.get(pid, ())),
+                            occlusion_ratio=top_pair.occlusion_ratio,
+                            fallback_motion_energy=min(
+                                0.85, 0.45 * motion_energy + 0.5 * top_pair.priority_score
+                            ),
+                        )
+                        if pid in pending:
+                            s2a, s2b, fused, when = pending[pid]
+                            if now_sec - when > 8:
+                                pending.pop(pid)
+                                continue
+                        decision = self.co_walking_veto.evaluate(
+                            pair_id=pid,
+                            fusion_score=fused,
+                            timestamp_sec=now_sec,
+                            vel_a=top_pair.velocities[0],
+                            vel_b=top_pair.velocities[1],
+                            normalized_distance=top_pair.normalized_distance,
+                            fall_detected=False,
+                        )
+                        if decision.alert_level != "YELLOW_WATCH":
+                            pending.pop(pid, None)
+                        corner = self.observations.corner(top_pair, persons, target_w, target_h, now_sec)
+                        rank = {
+                            "NORMAL": 0,
+                            "PLAY_VETOED": 1,
+                            "YELLOW_WATCH": 2,
+                            "YELLOW_REVIEW": 3,
+                            "RED_CONFIRMED": 4,
+                        }
+                        if (rank[decision.alert_level], fused) <= (
+                            rank[current_level],
+                            top_scores.fusion_score,
+                        ):
+                            continue
+                        current_level = decision.alert_level
+                        onset_iso = datetime.fromtimestamp(
+                            time.time() - decision.observed_sec, timezone.utc
+                        ).isoformat()
+                        top_scores = EventScores(
+                            dyad_gcn=s2a,
+                            videomae_small=s2b,
+                            fusion_score=fused,
+                            co_walking_veto=decision.co_walking_veto,
+                        )
+                        if current_level in ("YELLOW_REVIEW", "RED_CONFIRMED"):
+                            triggered_kind = (
+                                "bullying_corner"
+                                if corner and self.config.pipeline.channels.bullying_B
+                                else "fight"
+                            )
                 elif motion_energy >= 0.78 and self.backend.mode.startswith("smoke_test"):
                     # Smoke-test high-motion event trigger when no pose model is loaded
                     current_level = "YELLOW_REVIEW"
@@ -1369,23 +1510,45 @@ class CameraPipelineWorker:
                         else ("TIER_1_ACTIVE" if (persons or motion_energy > 0.05) else "TIER_0_HIBERNATE")
                     )
 
+                if source_type != "video_file" and self._tamper_ok and not self.observations.shifted:
+                    self.companion.observe(
+                        gray,
+                        persons,
+                        motion_energy,
+                        current_level == "NORMAL" and now_sec - self._last_event_time > 30,
+                    )
+                for evidence in self.evidence.update(pose_time, blurred_frame):
+                    self._encode(*evidence)
+
                 # Emit Fast-Path event with 6s cooldown to prevent duplicate spam
-                if triggered_kind is not None and (now_sec - self._last_event_time) >= 6.0:
+                if (
+                    triggered_kind is not None
+                    and pose_time - self._last_kind_time.get((triggered_kind, current_level), -10) >= 6.0
+                ):
+                    self._last_kind_time[(triggered_kind, current_level)] = pose_time
                     self._emit_event(
                         level=current_level,
                         event_kind=triggered_kind,
                         scores=top_scores,
                         face_blurred_ratio=blur_res.face_blurred_ratio,
                         onset_iso=onset_iso,
+                        frame_time=pose_time,
                     )
 
-                target_fps = active_fps if (persons or motion_energy > 0.04 or source_type == "video_file") else hibernate_fps
+                target_fps = (
+                    active_fps
+                    if (persons or motion_energy > 0.04 or source_type == "video_file")
+                    else hibernate_fps
+                )
                 sleep_sec = (1.0 / max(1.0, target_fps)) - (time.monotonic() - loop_start)
                 if sleep_sec > 0:
                     self._stop_event.wait(timeout=sleep_sec)
         finally:
+            for evidence in self.evidence.update(time.monotonic()):
+                self._encode(*evidence)
             cap.release()
             with self._lock:
+                self._unexpected_stop = source_type != "video_file" and not self._stop_event.is_set()
                 self._running = False
                 self._fps_actual = 0.0
                 self._tier_active = "TIER_0_IDLE"

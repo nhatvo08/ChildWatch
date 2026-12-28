@@ -8,7 +8,6 @@ at '/' so Jetson Orin Nano serves the full Web App on port 8000 without Node.js.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import os
 import time
 from contextlib import asynccontextmanager
@@ -30,6 +29,9 @@ from backend.app.core.config import (
     get_settings,
     resolve_safe_path,
 )
+from fastapi.exceptions import RequestValidationError
+from backend.app.api import operations, camera
+from backend.app.core import access, delivery
 from backend.app.core.db import EventDatabase
 from backend.app.core.job_runner import TrainingJobRunner
 from backend.app.core.notifier import AlertNotifier
@@ -64,8 +66,13 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
     """Create and configure the ChildWatch FastAPI application."""
     started_at = time.monotonic()
     config, paths, zone_mask = get_settings()
+    config = config.model_copy(deep=True)
 
-    db_path = paths.events_db_path if db_path_override is None else resolve_safe_path(db_path_override, paths.repo_root)
+    db_path = (
+        paths.events_db_path
+        if db_path_override is None
+        else resolve_safe_path(db_path_override, paths.repo_root)
+    )
     media_root = db_path.parent / "events"
     db = EventDatabase(db_path=db_path, media_root=media_root)
     notifier = AlertNotifier()
@@ -89,6 +96,8 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         db.purge_expired(days=config.privacy.auto_purge_days)
+        monitor_task = asyncio.create_task(camera.monitor(_app.state))
+        relay_task = asyncio.create_task(delivery.relay(db, config))
         purge_task = asyncio.create_task(_periodic_purge_loop())
 
         if os.environ.get("CHILDWATCH_AUTOSTART_CAMERA", "").strip().lower() in ("1", "true", "yes"):
@@ -107,6 +116,9 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
         try:
             yield
         finally:
+            monitor_task.cancel()
+            relay_task.cancel()
+            await asyncio.gather(relay_task, monitor_task, return_exceptions=True)
             purge_task.cancel()
             try:
                 await purge_task
@@ -139,29 +151,28 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
     app.state.paths = paths
     app.state.zone_mask = zone_mask
     app.state.db = db
+    app.state.access = access.Access(db)
     app.state.notifier = notifier
     app.state.worker = worker
+    camera.initialize(app.state)
     app.state.job_runner = job_runner
     app.state.started_at = started_at
     app.state.frontend_out_mounted = False
 
     @app.middleware("http")
     async def apply_security_headers_and_optional_auth(request: Request, call_next: Any) -> Response:
-        expected_token = os.environ.get("CHILDWATCH_AUTH_TOKEN", "").strip()
-        if expected_token and request.url.path.startswith("/api/"):
-            auth_header = request.headers.get("Authorization", "")
-            bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
-            query_token = request.query_params.get("token", "").strip()
-            provided = bearer or query_token
-            if not provided or not hmac.compare_digest(provided, expected_token):
-                return JSONResponse(status_code=401, content={"detail": "Unauthorized."})
-
-        response = await call_next(request)
+        response = await access.guard(request, call_next)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "microphone=(), geolocation=()")
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError):
+        return JSONResponse({"detail": "Dữ liệu gửi lên không hợp lệ."}, status_code=422)
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
@@ -189,6 +200,20 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
             "tier2b_videomae_small_enabled": config.pipeline.tier2b_videomae_small_enabled,
             "pipeline_mode": worker.backend.mode,
             "ort_providers": worker.backend._ort_provider_names,
+            "session_providers": {
+                k: v.get_providers() if v is not None else []
+                for k, v in (
+                    ("pose", worker.backend._pose_ort),
+                    ("dyad", worker.backend._dyad_ort),
+                    ("video", worker.backend._vmae_ort),
+                )
+            },
+            "yunet_ready": worker.privacy_blur.yunet_ready,
+            "clock_offset_ms": getattr(worker, "_offset_ms", None),
+            "last_frame_utc": worker.last_frame_utc,
+            "camera_ok": worker._running and worker._tamper_ok,
+            "auth_mode": app.state.access.mode,
+            "shadow_mode": config.device.shadow_mode,
             "nvdec_active": worker._nvdec_active,
             "models": models,
             "inference_pack_ready": {"onnx": ready_onnx, "trt": ready_trt},
@@ -199,6 +224,9 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
 
     app.include_router(stream_api.router)
     app.include_router(events_api.router)
+    app.include_router(operations.router)
+    app.include_router(access.router)
+    app.include_router(camera.router)
     app.include_router(notifications_api.router)
     app.include_router(training_api.router)
 

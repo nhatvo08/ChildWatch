@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import os
 import re
 import time
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import AsyncGenerator
 
 import cv2
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -50,6 +49,12 @@ def _infer_sample_category(filename: str) -> str:
 @router.post("/api/v1/stream/start", response_model=StreamStartResponse)
 async def start_stream(payload: StreamStartRequest, request: Request) -> StreamStartResponse:
     worker = _get_worker(request)
+    if os.getenv("CHILDWATCH_SCHOOL_MODE") == "1" and (
+        payload.source_type != "rtsp"
+        or payload.source_uri != os.getenv("CHILDWATCH_AUTOSTART_SOURCE_URI", worker.config.camera.rtsp_local)
+        or not payload.fall_channel_enabled
+    ):
+        raise HTTPException(403, "Chỉ mở nguồn đã đăng ký và luôn bật kênh té ngã.")
     try:
         res = worker.start(
             source_type=payload.source_type,
@@ -78,14 +83,12 @@ async def stream_mjpeg(request: Request, max_frames: int | None = None) -> Strea
         while True:
             if await request.is_disconnected():
                 break
+            if not request.app.state.access.can_stream(request):
+                return
             jpg = worker.get_latest_jpeg()
             if jpg:
                 yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    b"Cache-Control: no-store\r\n\r\n"
-                    + jpg
-                    + b"\r\n"
+                    b"--frame\r\nContent-Type: image/jpeg\r\nCache-Control: no-store\r\n\r\n" + jpg + b"\r\n"
                 )
                 sent += 1
                 if max_frames is not None and sent >= max_frames:
@@ -208,9 +211,7 @@ async def list_samples(request: Request) -> SampleListResponse:
     if manifest_path.is_file():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            test_clips = [
-                c for c in manifest.get("clips", []) if c.get("split") == "locked_test"
-            ][:6]
+            test_clips = [c for c in manifest.get("clips", []) if c.get("split") == "locked_test"][:6]
             for clip in test_clips:
                 rel = str(clip.get("relative_path", "")).replace("\\", "/")
                 if not rel or rel in seen_paths:
@@ -235,20 +236,17 @@ async def list_samples(request: Request) -> SampleListResponse:
 
 @router.websocket("/ws/live")
 async def ws_live(websocket: WebSocket) -> None:
-    expected_token = os.environ.get("CHILDWATCH_AUTH_TOKEN", "").strip()
-    if expected_token:
-        auth_header = websocket.headers.get("authorization", "")
-        bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
-        query_token = websocket.query_params.get("token", "").strip()
-        provided = bearer or query_token
-        if not provided or not hmac.compare_digest(provided, expected_token):
-            await websocket.close(code=1008)
-            return
-
+    access = websocket.app.state.access
+    if not access.can_stream(websocket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     worker: CameraPipelineWorker = websocket.app.state.worker
     try:
         while True:
+            if not access.can_stream(websocket):
+                await websocket.close(code=1008)
+                return
             telemetry = worker.get_telemetry()
             await websocket.send_text(telemetry.model_dump_json())
             await asyncio.sleep(0.25)
