@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "last_synced_utc": "2026-12-28T13:59:04Z",
+  "last_synced_utc": "2026-12-28T14:18:57Z",
   "project": {
     "name": "ChildWatch (SafeCam AI)",
     "profile": "Full Config A",
@@ -172,7 +172,7 @@
       "owner": "neon high",
       "status": "in_progress",
       "verification_label": "ĐÃ ĐO THẬT",
-      "evidence": "Windows, 3 lượt mỗi bước. pytest -v backend/tests 48/48 × 3, typecheck, Next build, Chrome, --verify-pack và đóng gói Jetson × 3, mã thoát 0. Một phiếu vùng cấm mỗi clip mẫu, báo vàng nhầm ở 1/3 lượt đùa giỡn, mức xô xát còn dao động. Xem docs/KIEM_THU_EPIC_08.md. CHƯA KIỂM CHỨNG TRÊN JETSON, còn nghiệm thu tại trường."
+      "evidence": "Windows, 3 lượt mỗi bước. pytest -v backend/tests 48/48 × 3, typecheck, Next build, Chrome, --verify-pack và đóng gói Jetson × 3, mã thoát 0. Một phiếu vùng cấm mỗi clip mẫu, báo vàng nhầm ở 1/3 lượt đùa giỡn, mức xô xát còn dao động. Xem docs/KIEM_THU_EPIC_08.md. Đã bổ sung docs/QUY_TRINH_JETSON_1CAM.md và ChildWatch_Chuc_nang_theo_vai_tro.xlsx (liên kết trong README). Kiểm tra cú pháp lệnh, gói runtime và 374 ô trên 6 trang Excel đạt 3/3 lượt trên máy phát triển. CHƯA KIỂM CHỨNG TRÊN JETSON, còn thiếu bằng chứng thực thi FP16 cho cả bốn mô hình và nghiệm thu tại trường."
     }
   ]
 }

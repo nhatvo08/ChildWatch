@@ -4,6 +4,9 @@ Hệ thống giám sát phát hiện bạo lực, bắt nạt góc khuất và t
 
 ## Trạng thái bản thử một camera
 
+- [Quy trình cài Jetson, kết nối camera IP và kiểm tra ba vòng](docs/QUY_TRINH_JETSON_1CAM.md)
+- [Excel trình bày chức năng của giám thị, quản trị viên và ban giám hiệu](outputs/01a2bb17-b7d2-78e1-bf1b-2219f6103d3a/ChildWatch_Chuc_nang_theo_vai_tro.xlsx)
+
 Xem [đặc tả chức năng](docs/DAC_TA_BO_SUNG_1CAM.md), [biên bản kiểm thử](docs/KIEM_THU_1CAM.md), [hợp đồng API](docs/API_CONTRACT.md) và [hướng dẫn Jetson](deploy/jetson/README.md). Bản này dành cho bàn thử. Còn báo vàng nhầm khi đùa giỡn và thiếu bằng chứng vận hành trên thiết bị.
 
 Dùng `/` để giám sát, `/events/` để nhận và xử lý, `/accounts/` để phân quyền, `/reports/` để xem báo cáo BGH và xếp lịch. Tại `/training/` quản trị viên có thể cấu hình góc camera, quyền học và đối chiếu bản gợi ý. Mặc định dùng bộ nhận diện ban đầu. Môi trường trường học cần cấu hình HTTPS và tài khoản theo hướng dẫn triển khai.
