@@ -14,6 +14,8 @@ from typing import Sequence
 import cv2
 import numpy as np
 
+from backend.app.ai.zones import foot
+
 # COCO-17 torso reference indices
 L_SHOULDER, R_SHOULDER = 5, 6
 L_HIP, R_HIP = 11, 12
@@ -190,7 +192,7 @@ class DyadTracker:
             return list(persons)
         kept: list[PersonPose] = []
         for person in persons:
-            foot_pt = (0.5 * (person.bbox[0] + person.bbox[2]), float(person.bbox[3]))
+            foot_pt = foot(person)
             if not _point_in_polygons(foot_pt, self._exclude_polys):
                 kept.append(person)
         return kept

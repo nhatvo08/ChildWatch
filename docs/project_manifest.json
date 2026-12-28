@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "last_synced_utc": "2026-12-28T08:25:32Z",
+  "last_synced_utc": "2026-12-28T13:59:04Z",
   "project": {
     "name": "ChildWatch (SafeCam AI)",
     "profile": "Full Config A",
@@ -167,12 +167,12 @@
     },
     {
       "id": "EPIC-08",
-      "prompt": "Kế hoạch một camera",
+      "prompt": "Vận hành một camera",
       "title": "Clip bạo lực 8 giây trước và 7 giây sau mốc bắt đầu, báo vào vùng cấm, admin xem riêng và Dạy camera",
       "owner": "neon high",
-      "status": "pending",
-      "verification_label": "CHƯA KIỂM CHỨNG TRÊN JETSON",
-      "evidence": "Đặc tả trong docs/KE_HOACH_1CAM_VUNG_CAM.md. Chỉ thử bản minh họa docs/MINH_HOA_1CAM.html bằng Chrome ngoại tuyến ở 375, 768 và 1440 px (node runtime/qa/plancheck.cjs, exit 0). Chưa triển khai vào ứng dụng."
+      "status": "in_progress",
+      "verification_label": "ĐÃ ĐO THẬT",
+      "evidence": "Windows, 3 lượt mỗi bước. pytest -v backend/tests 48/48 × 3, typecheck, Next build, Chrome, --verify-pack và đóng gói Jetson × 3, mã thoát 0. Một phiếu vùng cấm mỗi clip mẫu, báo vàng nhầm ở 1/3 lượt đùa giỡn, mức xô xát còn dao động. Xem docs/KIEM_THU_EPIC_08.md. CHƯA KIỂM CHỨNG TRÊN JETSON, còn nghiệm thu tại trường."
     }
   ]
 }

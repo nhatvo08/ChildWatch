@@ -125,7 +125,7 @@ def flush(db, now, send=deliver):
                 ).fetchone()[0]
             msg = (
                 f"{day} · Đỏ {r['red']} · Vàng {r['yellow']} · Giới hạn {r['limited']} · "
-                f"Xác nhận {r['confirmed_violence']} · Nhầm {r['false_positive']} · Bỏ sót {r['missed']} · "
+                f"Vào vùng cấm đã xác nhận {r['confirmed_entry']} · Xác nhận sự cố {r['confirmed_violence']} · Nhầm {r['false_positive']} · Bỏ sót {r['missed']} · "
                 f"Chờ {r['pending']} · Tồn 7 ngày {old} · Có hình {r['observed_sec']}s · Mất hình {r['offline_sec']}s"
             )
         else:

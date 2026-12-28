@@ -73,6 +73,8 @@ export function getEventKindLabel(kind: EventKind): string {
       return "Dồn góc / bắt nạt";
     case "fall":
       return "Té ngã cần hỗ trợ";
+    case "restricted_entry":
+      return "Vào vùng cấm";
     case "tamper":
       return "Bất thường tín hiệu";
     default:
@@ -88,6 +90,8 @@ export function getReviewStateLabel(state: ReviewState, eventKind?: EventKind): 
       if (eventKind === "fall") return "Đã xác nhận té ngã";
       if (eventKind === "bullying_corner") return "Đã xác nhận bắt nạt";
       return "Đã xác nhận bạo lực";
+    case "confirmed_entry":
+      return "Đã xác nhận có người vào";
     case "playful":
       return "Đùa giỡn";
     case "false_positive":
@@ -103,6 +107,7 @@ export function getReviewStateLabel(state: ReviewState, eventKind?: EventKind): 
 
 export function getReviewBadgeClass(state: ReviewState): string {
   switch (state) {
+    case "confirmed_entry":
     case "confirmed_violence":
       return "bg-rose-900/15 text-rose-900 border-rose-700/35 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40";
     case "playful":
@@ -117,6 +122,7 @@ export function getReviewBadgeClass(state: ReviewState): string {
 }
 
 export function getConfirmButtonLabel(eventKind?: EventKind): string {
+  if (eventKind === "restricted_entry") return "Đúng là có người vào";
   if (eventKind === "fall") return "Xác nhận té ngã";
   if (eventKind === "bullying_corner") return "Xác nhận bắt nạt";
   return "Xác nhận bạo lực";

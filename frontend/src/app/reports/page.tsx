@@ -135,6 +135,27 @@ function Statistics({ report }: { report: Report }) {
         </div>
         <p className="cw-muted">Bỏ sót đã xác minh nằm trong nhóm sự cố. Quá hạn nằm trong nhóm chờ kết luận. Dấu gạch ngang biểu thị chưa có dữ liệu.</p>
       </>}
+    <section className="cw-card space-y-3 p-4">
+      <div className="cw-header">
+        <div>
+          <h3 className="font-semibold">Vào vùng cấm · Toàn kỳ {date(first)} – {date(last)}</h3>
+          <p className="cw-muted">Thống kê riêng theo vùng cho cả kỳ báo cáo. Một lượt có thể liên quan tới phiếu sự cố khác.</p>
+        </div>
+        {camera_access && <a className="cw-button print:hidden" href={href({ start: first, end: last, kind: "restricted_entry" })}>Xem phiếu vùng cấm</a>}
+      </div>
+      {!report.zones?.length ? <p className="cw-muted">Chưa có lượt vào vùng cấm trong kỳ.</p> :
+        <div className="overflow-x-auto print:overflow-visible">
+          <table className="cw-table print:text-xs">
+            <thead><tr><th>Tên vùng</th><th>Số lượt</th><th>Xác nhận</th><th>Báo nhầm</th><th>Có liên kết</th><th>Nhận trung bình</th></tr></thead>
+            <tbody>{report.zones.map((zone, i) => <tr key={i}>
+              <td>{zone.name}</td><td>{zone.total}</td><td>{zone.confirmed}</td><td>{zone.false_positive}</td>
+              <td>{zone.linked}</td><td>{zone.mean_ack_sec == null ? "Chưa có dữ liệu" : zone.mean_ack_sec.toLocaleString("vi-VN", { maximumFractionDigits: 1 }) + " giây"}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
+      <p className="cw-muted">Mất hình đã ghi nhận trên camera trong toàn kỳ · {all.some(r => r.observed_sec || r.offline_sec)
+        ? duration(all.reduce((s, r) => s + r.offline_sec, 0)) : "Chưa có dữ liệu"}</p>
+    </section>
     <section className="cw-card grid gap-3 p-4 text-sm sm:grid-cols-2">
       <div>
         <h3 className="font-medium">{report.shadow_mode ? "Chạy thử im lặng" : "Đã bật cảnh báo"}</h3>

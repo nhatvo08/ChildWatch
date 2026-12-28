@@ -95,3 +95,44 @@ def test_compare_seven_distinct_days_and_withdrawal(tmp_path):
     with db.tx() as c:
         cp.invalidate(c)
         assert cp.trial is None
+
+
+def test_readiness_matches_split_and_comparison():
+    from backend.app.core.adaptation import readiness, measure
+    rows = [dict(day=i, y=y) for i in range(3) for y in (0,1)]
+    assert not readiness(rows, 0)["ready"]
+    assert not readiness(rows, 2)["ready"]
+    assert not readiness(rows[:-1], 1)["ready"]
+    assert readiness(rows, 1) == dict(days=3, ready=True, train=dict(positive=2, negative=2),
+                                     holdout=dict(positive=1, negative=1))
+    assert measure(None, rows)["false_positive"] == measure(None, rows)["correct"] == 3
+
+
+def test_protected_examples_expiry_and_stale_decision():
+    import time
+    app = create_app(db_path_override=f"runtime/{uuid4().hex}/db.sqlite")
+    url = "/api/v1/camera"
+    with TestClient(app) as client:
+        cp = app.state.worker.companion
+        frame = np.zeros((384,672), np.uint8)
+        policy = dict(minimum=1,consent=True,reference="TEST")
+        cp.observe(frame, [], 0, True, frame)
+        assert not client.get(url).json()["pending"]
+        assert client.post(url+"/policy",json=policy).is_success
+        for action in ("review","purge","withdraw"):
+            cp.last = 0
+            cp.observe(frame, [], 0, True, frame)
+            sample = client.get(url).json()["pending"][0]
+            image = client.get(sample["thumbnail"])
+            assert image.content.startswith(b"\xff\xd8") and image.headers["cache-control"] == "no-store"
+            if action == "review":
+                assert client.post(url+"/normal/"+sample["id"]+"?accept=true").is_success
+            elif action == "purge":
+                cp.db.purge_expired(30,time.time()+31*86400)
+            else:
+                assert client.post(url+"/policy",json=dict(policy,consent=False)).is_success
+            assert client.get(sample["thumbnail"]).status_code == 404
+            with cp.db.tx() as c:
+                assert not c.execute("SELECT 1 FROM sample_images").fetchone()
+        assert client.post(url+"/decision",json=dict(action="reject",reason="test",
+                                                       expected_trial="stale")).status_code == 409

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+from contextlib import suppress
+from pydantic import BaseModel, Field, SecretStr
+from backend.app.core.access import Login
 import json
 import os
 import re
@@ -232,6 +236,102 @@ async def list_samples(request: Request) -> SampleListResponse:
             pass
 
     return SampleListResponse(samples=samples)
+
+
+class PrivateRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=160, pattern=r"^[^\x00-\x1f]+$")
+    password: SecretStr = Field(max_length=256)
+    otp: str = Field(pattern=r"^[0-9]{6}$")
+
+
+def internal_socket(ws):
+    if ws.url.scheme != "wss" or not ws.client or ws.headers.get("origin") != "https://" + ws.headers["host"]:
+        return False
+    try:
+        addr = ipaddress.ip_address(ws.client.host)
+    except ValueError:
+        return False
+    return addr.is_loopback or any(addr in ipaddress.ip_network(net) for net in (
+        "10.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12", "fc00::/7"
+    ))
+
+
+PRIVATE_SECONDS = 300
+
+
+@router.websocket("/ws/private")
+async def private_live(ws: WebSocket):
+    access, worker = ws.app.state.access, ws.app.state.worker
+    user = access.identify(ws)
+    actor = user["username"] if user else "anonymous"
+    camera = worker.config.camera.id
+    if (not internal_socket(ws) or access.mode != "accounts" or not user
+            or user["role"] != "admin" or not user["camera_access"] or not user["clear_live"]):
+        access.log(actor, "private_denied", camera, "permission")
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    key = object()
+    code, reason = 4401, "auth"
+    opened = False
+    try:
+        data = PrivateRequest.model_validate(await asyncio.wait_for(ws.receive_json(), 10))
+        if len(data.reason.strip()) < 5:
+            raise ValueError()
+        credentials = Login(username=actor, password=data.password, otp=data.otp)
+        await asyncio.to_thread(access.login, ws, credentials, recheck=True)
+        code, reason = 4409, "source"
+        with worker._lock:
+            if not worker._running or worker._source_type not in ("rtsp", "webcam"):
+                return
+            worker.private_clients.add(key)
+        access.log(actor, "private_start", camera, data.reason.strip())
+        opened = True
+        del credentials, data
+        last = time.perf_counter()
+        deadline = time.monotonic() + PRIVATE_SECONDS
+        await ws.send_json({"expires_at": time.time() + PRIVATE_SECONDS})
+        while True:
+            if time.monotonic() >= deadline:
+                code, reason = 4408, "expired"
+                break
+            if access.identify(ws) != user:
+                code, reason = 4403, "revoked"
+                break
+            with worker._lock:
+                if key not in worker.private_clients or not worker._running:
+                    break
+                frame = worker.private_frame
+            if time.perf_counter() - last > 3:
+                reason = "stale"
+                break
+            if frame and frame[0] > last:
+                last = frame[0]
+                ok, jpeg = cv2.imencode(".jpg", frame[1], [cv2.IMWRITE_JPEG_QUALITY, 75])
+                if not ok or access.identify(ws) != user or key not in worker.private_clients:
+                    break
+                await asyncio.wait_for(ws.send_bytes(jpeg.tobytes()), timeout=1)
+                del jpeg, frame
+            try:
+                event = await asyncio.wait_for(ws.receive(), timeout=.07)
+            except asyncio.TimeoutError:
+                continue
+            detail = event.get("reason")
+            reason = detail if detail in ("manual","hidden","navigation","offline","expired","timeout") else "disconnect"
+            code = 1000
+            break
+    except (HTTPException, ValueError, KeyError):
+        reason = "auth"
+    except (WebSocketDisconnect, OSError, asyncio.TimeoutError):
+        reason = "disconnect"
+    finally:
+        with worker._lock:
+            worker.private_clients.discard(key)
+            if not worker.private_clients:
+                worker.private_frame = None
+        access.log(actor, "private_stop" if opened else "private_denied", camera, reason)
+        with suppress(RuntimeError, OSError, WebSocketDisconnect):
+            await ws.close(code=code)
 
 
 @router.websocket("/ws/live")

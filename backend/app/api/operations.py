@@ -126,6 +126,7 @@ def page(
             "acknowledged",
             "uncertain",
             "confirmed_violence",
+            "confirmed_entry",
             "false_positive",
             "playful",
             "total",
@@ -202,6 +203,7 @@ def totals(db, days, today):
                 "red",
                 "yellow",
                 "confirmed_violence",
+                "confirmed_entry",
                 "playful",
                 "false_positive",
                 "pending",
@@ -247,6 +249,28 @@ def totals(db, days, today):
     return list(rows.values())
 
 
+def zone_totals(db, days, today):
+    groups = {}
+    for e in events(db):
+        if e.is_demo or not e.zone:
+            continue
+        day = datetime.fromtimestamp(epoch(e.timestamps.onset_utc), VN).date()
+        if not 0 <= (today - day).days < days:
+            continue
+        g = groups.setdefault(e.zone.name, dict(name=e.zone.name, total=0, confirmed=0,
+                                                false_positive=0, linked=0, delays=[]))
+        g["total"] += 1
+        g["confirmed"] += int(e.review.review_state == "confirmed_entry")
+        g["false_positive"] += int(e.review.review_state == "false_positive")
+        g["linked"] += int(bool(e.linked_ids))
+        if e.review.ack_at_utc:
+            g["delays"].append(max(0, epoch(e.review.ack_at_utc) - epoch(e.timestamps.sent_utc)))
+    for g in groups.values():
+        times = g.pop("delays")
+        g["mean_ack_sec"] = round(sum(times) / len(times), 1) if times else None
+    return list(groups.values())
+
+
 @router.get("/reports")
 def reports(request: Request, days: int = Query(7, ge=1, le=30)):
     app = request.app.state
@@ -262,6 +286,7 @@ def reports(request: Request, days: int = Query(7, ge=1, le=30)):
     return dict(
         days=days,
         rows=totals(app.db, days, today),
+        zones=zone_totals(app.db, days, today),
         shadow_days=shadow_days,
         shadow_mode=app.config.device.shadow_mode,
         model_version=app.worker.backend.model_version,

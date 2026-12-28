@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bell, BellOff, Play, ShieldCheck, Square, Upload, Video, Wifi, WifiOff } from "lucide-react";
 import { EventPanel } from "@/components/EventPanel";
+import { PrivateLive } from "@/components/PrivateLive";
 import { useUser } from "@/components/Session";
 import {
   isAlertsEnabledSaved, requestAlertPermission, setAlertsEnabledSaved, triggerDesktopOrMobileAlert,
@@ -23,6 +24,7 @@ export default function LiveMonitorPage() {
   const [samples, setSamples] = useState<SampleClipInfo[]>([]);
   const [drawer, setDrawer] = useState<"open" | "closed">("open");
   const [list, setList] = useState<EventsPage | null>(null);
+  const [urgentEntry, setUrgentEntry] = useState<EventRecord | null>(null);
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<EventRecord | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -66,13 +68,17 @@ export default function LiveMonitorPage() {
       if (fetching) return;
       fetching = true;
       try {
-        const data = await getEventsPage({ state: drawer }, 0, 15);
+        const [data, entries] = await Promise.all([
+          getEventsPage({ state: drawer }, 0, 15),
+          getEventsPage({ kind: "restricted_entry", state: "pending", report: true }, 0, 15).catch(() => null),
+        ]);
         if (!active) return;
+        setUrgentEntry((entries ?? data).items.find(e => e.zone && isAlertNotifiable(e, false)) ?? null);
         setList(data);
         setFailed(false);
         setSelected(prev => prev && data.items.some(row => row.event_id === prev.event_id) ? prev : data.items[0] ?? null);
       } catch {
-        if (active) { setFailed(true); setList(null); setSelected(null); }
+        if (active) { setFailed(true); setList(null); setSelected(null); setUrgentEntry(null); }
       } finally { fetching = false; }
     }
     void load();
@@ -116,10 +122,11 @@ export default function LiveMonitorPage() {
             const incoming = frame.latest_event;
             if (incoming && incoming.event_id !== last) {
               last = incoming.event_id;
+              if (!first && incoming.zone && isAlertNotifiable(incoming, frame.shadow_mode)) setUrgentEntry(incoming);
               setRefresh(v => v + 1);
               if (!first && alerts.current && isAlertNotifiable(incoming, frame.shadow_mode)) {
-                triggerDesktopOrMobileAlert("ChildWatch · Khu vực chính",
-                  (incoming.event_kind === "tamper" ? "Cần kiểm tra camera" : "Cần giáo viên xác minh") +
+                triggerDesktopOrMobileAlert("ChildWatch · " + (incoming.zone?.name ?? "Khu vực chính"),
+                  (incoming.zone ? "Có người trong vùng cấm" : incoming.event_kind === "tamper" ? "Cần kiểm tra camera" : "Cần giáo viên xác minh") +
                     " · " + formatVietnamTime(incoming.timestamps.onset_utc),
                   isAlertUrgent(incoming.level), incoming.event_id);
               }
@@ -257,6 +264,13 @@ export default function LiveMonitorPage() {
           </span>
         </div>
       </header>
+      {urgentEntry?.zone && <div role="alert" className={`cw-header rounded-xl border p-3 text-sm ${getAlertPresentation(urgentEntry.level).barClass}`}>
+        <div className="min-w-0 break-words">
+          <strong>{urgentEntry.zone.unknown_entry ? "Phát hiện người trong vùng cấm" : "Có người vào vùng cấm"} · {urgentEntry.zone.name}</strong>
+          <p>{urgentEntry.camera_id} · {formatVietnamTime(urgentEntry.timestamps.onset_utc)} · Chờ nhận</p>
+        </div>
+        <a className="cw-button" href={`/events/?id=${encodeURIComponent(urgentEntry.event_id)}`}>Mở phiếu khẩn</a>
+      </div>}
       {healthy && telemetry && <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${presentation.barClass}`}>
         <div>
           <p className="text-sm font-semibold">{presentation.label}</p>
@@ -269,7 +283,7 @@ export default function LiveMonitorPage() {
         <button className="shrink-0 underline" onClick={() => setNotice(null)}>Đóng</button>
       </div>}
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-        <section className="cw-card overflow-hidden lg:col-span-7 xl:col-span-8">
+        <section className="cw-card relative overflow-hidden lg:col-span-7 xl:col-span-8">
           <div className="relative flex aspect-video items-center justify-center bg-stone-900">
             {visible ? <img key={streamNonce} src={getLiveMjpegUrl(streamNonce)}
               onError={() => setMediaFailed(true)} alt="Hình ảnh giám sát trực tiếp" className="h-full w-full object-contain" /> :
@@ -282,10 +296,13 @@ export default function LiveMonitorPage() {
                 </p>
               </div>}
           </div>
+          {user.mode === "accounts" && user.role === "admin" && user.camera_access && user.clear_live &&
+            healthy && !busy && (telemetry?.source_type === "rtsp" || telemetry?.source_type === "webcam") &&
+            <PrivateLive key={telemetry.source_type} />}
           <div className="space-y-4 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
               <span className="flex items-center gap-2"><ShieldCheck size={15} className="text-emerald-700 dark:text-emerald-400" />
-                Luôn che mặt · Không thu âm
+                Ảnh và đoạn phim lưu luôn che mặt · Không thu âm
               </span>
               {control && !streamRunning && <label className="flex items-center gap-2">
                 <input type="checkbox" disabled={busy} checked={fallChannel} onChange={e => setFallChannel(e.target.checked)} />
@@ -360,7 +377,7 @@ export default function LiveMonitorPage() {
             {list.items.map(item => <button key={item.event_id} onClick={() => setSelected(item)}
               className={`flex w-full flex-wrap items-center justify-between gap-1 rounded-lg px-2 py-2 text-left text-xs ${selected?.event_id === item.event_id ?
                 "bg-cream-canvas dark:bg-graphite-canvas" : ""}`}>
-              <span>{getEventKindLabel(item.event_kind)} · {reviewLabel(item)}</span>
+              <span className="break-words">{getEventKindLabel(item.event_kind)}{item.zone && " · " + item.zone.name} · {reviewLabel(item)}</span>
               <span className="cw-muted">{formatVietnamTime(item.timestamps.onset_utc)}</span>
             </button>)}
           </div>}

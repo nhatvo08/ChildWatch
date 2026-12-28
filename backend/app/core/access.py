@@ -35,6 +35,7 @@ class Account(BaseModel):
     role: Literal["operator", "admin", "board"]
     enabled: bool = True
     camera_access: bool = True
+    clear_live: bool = False
     password: SecretStr | None = Field(default=None, min_length=12, max_length=256)
     totp_secret: SecretStr | None = Field(default=None, min_length=32, max_length=64)
 
@@ -58,6 +59,7 @@ def public(row):
         role=row["role"],
         enabled=bool(row["enabled"]),
         camera_access=bool(row["camera_access"]),
+        clear_live=bool(row["clear_live"]),
         mfa=bool(row["otp"]),
     )
 
@@ -81,6 +83,8 @@ class Access:
                   id INTEGER PRIMARY KEY, at_utc TEXT, actor TEXT, action TEXT, target TEXT,
                   result TEXT, digest TEXT);
             """)
+            if "clear_live" not in {row[1] for row in c.execute("PRAGMA table_info(accounts)")}:
+                c.execute("ALTER TABLE accounts ADD COLUMN clear_live INTEGER NOT NULL DEFAULT 0")
             self.accounts = bool(c.execute("SELECT 1 FROM accounts LIMIT 1").fetchone())
         seed = os.getenv("CHILDWATCH_ADMIN_PASSWORD")
         if not self.accounts and seed:
@@ -113,6 +117,8 @@ class Access:
 
     def save(self, data):
         with self.lock, self.db.tx() as c:
+            if data.clear_live and (data.role != "admin" or not data.camera_access):
+                raise HTTPException(422, "Chỉ quản trị viên có quyền camera mới được xem riêng.")
             old = c.execute("SELECT * FROM accounts WHERE username=?", (data.username,)).fetchone()
             if not old and not data.password:
                 raise HTTPException(422, "Cần mật khẩu cho tài khoản mới.")
@@ -135,7 +141,7 @@ class Access:
                 ).fetchone():
                     raise HTTPException(409, "Cần giữ một quản trị viên đang hoạt động.")
             c.execute(
-                "INSERT OR REPLACE INTO accounts VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO accounts VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     data.username,
                     data.role,
@@ -145,6 +151,7 @@ class Access:
                     digest,
                     secret,
                     old["last_step"] if old and secret == old["otp"] else -1,
+                    data.clear_live,
                 ),
             )
             self.sessions = {
@@ -175,14 +182,14 @@ class Access:
 
     @staticmethod
     def local_user():
-        return dict(username="admin", role="admin", enabled=True, camera_access=True, mfa=False)
+        return dict(username="admin", role="admin", enabled=True, camera_access=True, clear_live=False, mfa=False)
 
     @staticmethod
     def token_ok(value):
         token = os.getenv("CHILDWATCH_AUTH_TOKEN", "").strip()
         return bool(token and hmac.compare_digest(value.encode(), token.encode()))
 
-    def login(self, req, data):
+    def login(self, req, data, *, recheck=False):
         key = req.client.host if req.client else "-"
         now = time.monotonic()
         with self.lock:
@@ -219,6 +226,10 @@ class Access:
                 self.log("anonymous", "login", "session", "denied")
                 raise HTTPException(401, "Kiểm tra tài khoản, mật khẩu và mã xác thực.")
             self.attempts.pop(key, None)
+            if recheck:
+                if self.mode != "accounts" or user != self.identify(req) or not user["clear_live"]:
+                    raise HTTPException(403)
+                return None, user
             sid = secrets.token_urlsafe(32)
             self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now}
             self.sessions[sid] = (user, now + TTL, self.mode)

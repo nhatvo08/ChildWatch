@@ -57,6 +57,8 @@ def measure(model, rows):
         recall=float(pred[labels].mean()),
         fpr=float(pred[~labels].mean()),
         missed=int(sum(~pred & labels)),
+        correct=int(sum(pred & labels)),
+        false_positive=int(sum(pred & ~labels)),
     )
 
 
@@ -69,6 +71,18 @@ def improves(new, old):
         and new["fpr"] <= old["fpr"]
         and (new["recall"] > old["recall"] or new["fpr"] < old["fpr"])
     )
+
+
+def readiness(rows, minimum):
+    days = sorted({r["day"] for r in rows})
+    hold = set(days[-max(1, len(days) // 3):])
+    def counts(test):
+        part = [r["y"] for r in rows if (r["day"] in hold) == test]
+        return dict(positive=part.count(1), negative=part.count(0))
+    train, test = counts(False), counts(True)
+    return dict(days=len(days), train=train, holdout=test,
+                ready=len(days) >= 3 and minimum > 0 and
+                min(*train.values(), *test.values()) >= minimum)
 
 
 def fit(rows, minimum, active, environment):
@@ -101,12 +115,18 @@ def fit(rows, minimum, active, environment):
     return model
 
 
-def usable_clip(path):
+def usable_clip(path, privacy=None):
+    target = 6
+    if privacy and privacy.clip_policy == "violence_8_7":
+        if (privacy.clip_gaps_sec or abs((privacy.clip_before_sec or 0) - 8) > .09
+                or abs((privacy.clip_after_sec or 0) - 7) > .09):
+            return None
+        target = 15
     capture = cv2.VideoCapture(str(path))
     try:
         fps = capture.get(cv2.CAP_PROP_FPS)
         n = capture.get(cv2.CAP_PROP_FRAME_COUNT)
-        if fps <= 0 or n < 12 or not 5.8 <= n / fps <= 6.2:
+        if fps <= 0 or n < 12 or abs(n / fps - target) > .2:
             return None
         digest = hashlib.sha256()
         for index in (0, int(n / 2), int(n - 1)):
@@ -147,7 +167,7 @@ class Companion:
             groups.setdefault(hour, []).append(json.loads(r[0]))
         self.profile = {h: np.round(np.mean(items, axis=0), 3).tolist() for h, items in groups.items()}
 
-    def observe(self, gray, people, motion, normal):
+    def observe(self, gray, people, motion, normal, protected=None):
         if not self.policy["consent"]:
             return
         self.scene = context(gray, people, motion)
@@ -157,10 +177,16 @@ class Companion:
         self.last = now
         with self.db.tx() as c:
             if self.policy["consent"]:
+                sample = "OBS-" + uuid4().hex
+                if protected is not None:
+                    preview = cv2.resize(protected, (336, 192), interpolation=cv2.INTER_AREA)
+                    ok, encoded = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                    if ok:
+                        c.execute("INSERT INTO sample_images VALUES(?,?)", (sample, encoded.tobytes()))
                 c.execute(
                     "INSERT INTO samples VALUES(?,?,?,?,?,?)",
                     (
-                        "OBS-" + uuid4().hex,
+                        sample,
                         self.policy["environment"],
                         now,
                         json.dumps(self.scene),
@@ -171,7 +197,7 @@ class Companion:
 
     def annotate(self, e):
         e.environment = self.policy["environment"]
-        if not self.policy["consent"] or not self.scene or e.is_demo or e.event_kind == "tamper":
+        if not self.policy["consent"] or not self.scene or e.is_demo or e.event_kind in ("tamper", "restricted_entry"):
             return
         now = time.time()
         with self.db.tx() as c:
@@ -211,7 +237,7 @@ class Companion:
             ):
                 excluded[e.event_id] = "Chưa có kết luận, clip chưa đủ hoặc thuộc kênh té ngã riêng"
                 continue
-            digest = usable_clip(self.db.event_media_dir(e.event_id) / "clip.mp4")
+            digest = usable_clip(self.db.event_media_dir(e.event_id) / "clip.mp4", e.privacy)
             if not digest or digest in seen:
                 excluded[e.event_id] = "Clip lỗi hoặc trùng"
                 continue

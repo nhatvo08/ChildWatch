@@ -13,34 +13,62 @@ def fused_probability(logit_a, logit_b, occlusion, cfg):
 
 
 class Evidence:
-    """Three seconds on either side of the trigger. Do not pad missing footage."""
+    """Share protected frames across overlapping windows. Time is in source seconds."""
 
     def __init__(self):
-        self.ring = deque(maxlen=192)
+        self.ring = deque(maxlen=210)
         self.pending = {}
+        self.timing = {}
 
-    def begin(self, eid, now):
-        self.pending[eid] = (now, [(t, f) for t, f in self.ring if now - 3 <= t <= now])
+    def begin(self, eid, onset, violence=False):
+        start, end = (onset - 8, onset + 7) if violence else (onset - 3, onset + 3)
+        frames = [(t, f) for t, f in self.ring if start - 1e-6 <= t < end - 1e-6]
+        self.pending[eid] = (onset, start, end, violence, frames)
 
     def update(self, now, frame=None):
         if frame is not None:
             self.ring.append((now, frame))
-            while self.ring and self.ring[0][0] < now - 3.2:
+            while self.ring and self.ring[0][0] < now - 17:
                 self.ring.popleft()
-        for eid, (trigger, frames) in list(self.pending.items()):
-            if frame is not None and now <= trigger + 3.1:
-                frames.append((now, frame))
-            if frame is not None and now < trigger + 3:
-                continue
+        for eid, (onset, start, end, violence, frames) in list(self.pending.items()):
+            if frame is not None:
+                if now < end - 1e-6 or (not violence and now <= end):
+                    frames.append((now, frame))
+                if now < end - 1e-6:
+                    continue
             del self.pending[eid]
             if len(frames) < 2:
                 yield eid, [], 1, False
                 continue
-            stamps = np.array([p[0] for p in frames])
-            gaps = np.diff(stamps)
-            full = trigger - stamps[0] >= 2.75 and stamps[-1] - trigger >= 2.75 and gaps.max() <= 1.15
-            duration = 6 if full else min(6, float(np.minimum(gaps, 1.0).sum()))
-            yield eid, [p[1] for p in frames], len(frames) / max(duration, 0.01), full
+            stamps = [t for t, _ in frames]
+            intervals = np.diff(stamps)
+            step = min(1., float(np.median(intervals[-12:])))
+            if not violence:
+                full = onset - stamps[0] >= 2.75 and stamps[-1] - onset >= 2.75 and intervals.max() <= 1.15
+                duration = 6 if full else min(6, float(np.minimum(intervals, 1.).sum()))
+            else:
+                # One second is the longest normal interval during camera hibernation.
+                gaps, pts = [], [0]
+                elapsed = 0.
+                for t, delta in zip(stamps, intervals):
+                    if delta > 1.15:
+                        gaps.append((round(t + step - onset, 3), round(t + delta - onset, 3)))
+                        delta = step
+                    elapsed += delta
+                    pts.append(round(elapsed * 1000))
+                stop = min(end, stamps[-1] + step)
+                if end - stamps[-1] <= step * 1.35:
+                    stop = end
+                duration = round(elapsed + stop - stamps[-1], 3)
+                before = max(0., min(duration, onset - stamps[0] - sum(
+                    max(0., min(0., b) - a) for a, b in gaps)))
+                full = not gaps and stamps[0] - start <= 0.09 and end - stop < 0.001
+                self.timing[eid] = dict(
+                    pts=pts, start=stamps[0] - onset, end=stop - onset,
+                    clip_before_sec=round(before, 3), clip_after_sec=round(duration - before, 3),
+                    clip_gaps_sec=gaps,
+                )
+            yield eid, [f for _, f in frames], len(frames) / max(duration, 0.01), full
 
 
 class Observations:

@@ -17,13 +17,13 @@ AlertLevel = Literal[
     "PLAY_VETOED",
 ]
 
-EventKind = Literal["fight", "bullying_corner", "fall", "tamper"]
+EventKind = Literal["fight", "bullying_corner", "fall", "tamper", "restricted_entry"]
 
 StreamSourceType = Literal["rtsp", "webcam", "video_file"]
 
 ReviewState = Literal[
     "pending",
-    "confirmed_violence",
+    "confirmed_violence", "confirmed_entry",
     "playful",
     "false_positive",
     "acknowledged",
@@ -94,8 +94,22 @@ class EventPrivacy(BaseModel):
     clip_url: str | None = None
     clip_duration_sec: float | None = None
     protected_media: bool = False
+    clip_policy: Literal["legacy_6", "violence_8_7"] = "legacy_6"
+    clip_before_sec: float | None = None
+    clip_after_sec: float | None = None
+    clip_start_utc: str | None = None
+    clip_end_utc: str | None = None
+    clip_gaps_sec: list[tuple[float, float]] = Field(default_factory=list)
     clip_reason: str | None = None
     auto_purge_days: int = 30
+
+
+class ZoneVisit(BaseModel):
+    id: str
+    name: str
+    count: int = Field(ge=0)
+    unknown_entry: bool
+    exited_utc: str | None = None
 
 
 class EventRecord(BaseModel):
@@ -107,6 +121,8 @@ class EventRecord(BaseModel):
     device_id: str
     camera_id: str
     zone_type: str
+    zone: ZoneVisit | None = None
+    linked_ids: list[str] = Field(default_factory=list)
     level: AlertLevel
     event_kind: EventKind
     message: str
@@ -201,7 +217,7 @@ class EventReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     review_state: Literal[
-        "confirmed_violence",
+        "confirmed_violence", "confirmed_entry",
         "playful",
         "false_positive",
         "acknowledged",

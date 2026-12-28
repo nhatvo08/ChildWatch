@@ -17,10 +17,10 @@
 - **Quyền riêng tư & An toàn dữ liệu:**
   - **Double Face Blur tại biên:** `YuNet (MIT) ∪ Pose Head Box`, mục tiêu che mặt `>= 95%`, lỗi/không nạp được detector phải fallback fail-closed.
   - Xử lý nội bộ On-Premise, thông điệp cảnh báo trung lập **"Cần xác minh"**, tự động xóa dữ liệu sau **30 ngày** (Nghị định 13/2023/NĐ-CP).
-  - Không đẩy video/ảnh gốc chưa làm mờ ra ngoài; không commit weights, dataset hoặc video lên Git.
+  - Chỉ admin có cả quyền camera và clear_live, xác thực lại qua WSS nội bộ, được xem trực tiếp riêng tối đa 5 phút. Không lưu ảnh rõ. Không đẩy video/ảnh gốc chưa làm mờ ra ngoài; không commit weights, dataset hoặc video lên Git.
 - **Ghi hình & Hàng đợi:**
   - **Fast-Path `<= 3.0s`:** gửi ngay **3 keyframes mờ mặt `< 150 KB`** qua `/ws/live`.
-  - **Async Worker:** nén clip MP4 6s trên tiến trình nền hạ ưu tiên CPU (`os.nice(15)` trên Linux/Jetson, `psutil.BELOW_NORMAL_PRIORITY_CLASS` trên Windows) — tuyệt đối không chặn luồng inference chính.
+  - **Async Worker:** nén clip MP4 đã che theo mốc bắt đầu (xô xát, dồn góc 8 giây trước + 7 giây sau, loại khác 6 giây) trên tiến trình nền hạ ưu tiên CPU (`os.nice(15)` trên Linux/Jetson, `psutil.BELOW_NORMAL_PRIORITY_CLASS` trên Windows) — tuyệt đối không chặn luồng inference chính.
   - Lưu hàng đợi ngoại tuyến SQLite `runtime/events_queue.db` chịu tải `>= 24h` + Auto-Purge 30 ngày.
 - **Giao diện & Serving:**
   - Next.js App Router với `output: 'export'` sinh gói tĩnh `frontend/out/`, được FastAPI phục vụ trực tiếp tại cổng `8000`.

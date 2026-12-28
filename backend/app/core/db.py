@@ -30,6 +30,8 @@ REVIEW_TO_TRAINING_LABEL: dict[str, str | None] = {
 
 
 def resolve_training_label(review_state: str, event_kind: str) -> str | None:
+    if event_kind == "restricted_entry":
+        return None
     if review_state == "confirmed_violence":
         if event_kind == "fall":
             return "fall"
@@ -102,6 +104,9 @@ class EventDatabase:
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
                 CREATE TABLE IF NOT EXISTS samples(id TEXT PRIMARY KEY, environment TEXT, at REAL,
                   features TEXT, label TEXT, reviewer TEXT);
+                CREATE TABLE IF NOT EXISTS sample_images(id TEXT PRIMARY KEY, jpeg BLOB NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS delete_preview AFTER DELETE ON samples
+                    BEGIN DELETE FROM sample_images WHERE id=OLD.id; END;
             """)
             conn.commit()
 
@@ -193,6 +198,33 @@ class EventDatabase:
                 ).fetchall()
         return [EventRecord.model_validate_json(r["payload_json"]) for r in rows]
 
+    def update_visit(self, eid, count, stamp):
+        with self.tx() as c:
+            e = self.get_event(eid)
+            if not e or not e.zone:
+                return None
+            e.zone.count = count
+            if not count:
+                e.zone.exited_utc = stamp
+            c.execute("UPDATE events SET payload_json=? WHERE event_id=?", (e.model_dump_json(), eid))
+            c.execute("INSERT INTO history VALUES(?,?,?,?,?)",
+                      (eid, stamp, "system", "zone_count" if count else "zone_exit", f"{count} người"))
+            return e
+
+    def link_visits(self, incident, ids):
+        with self.tx() as c:
+            current = self.get_event(incident.event_id)
+            for eid in ids:
+                other = self.get_event(eid)
+                if not other or not other.zone:
+                    continue
+                for a,b in ((other,current),(current,other)):
+                    a.linked_ids.append(b.event_id)
+                    c.execute("UPDATE events SET payload_json=? WHERE event_id=?", (a.model_dump_json(), a.event_id))
+                    c.execute("INSERT INTO history VALUES(?,?,?,?,?)",
+                              (a.event_id, current.timestamps.sent_utc, "system", "zone_link", b.event_id))
+            incident.linked_ids = current.linked_ids
+
     def update_review(
         self, event_id, review_state, note="", actor="admin", verified_kind=None, related=False, admin=False
     ):
@@ -206,6 +238,11 @@ class EventDatabase:
             stamp = datetime.now(timezone.utc).isoformat()
             if record.event_kind == "tamper" and review_state != "acknowledged":
                 raise ValueError("Lỗi camera chỉ được tiếp nhận kỹ thuật.")
+            if record.event_kind == "restricted_entry":
+                if review_state not in ("confirmed_entry", "false_positive", "acknowledged", "uncertain"):
+                    raise ValueError("Không dùng nhãn bạo lực cho vùng cấm.")
+            elif review_state == "confirmed_entry":
+                raise ValueError("Chỉ dùng cho vùng cấm.")
             if verified_kind == "tamper" or (verified_kind and review_state != "confirmed_violence"):
                 raise ValueError("Loại xác minh không phù hợp.")
             if not is_open(record) and (
@@ -305,6 +342,7 @@ class EventDatabase:
             "total": 0,
             "pending": 0,
             "confirmed_violence": 0,
+            "confirmed_entry": 0,
             "playful": 0,
             "false_positive": 0,
             "acknowledged": 0,
@@ -333,6 +371,7 @@ class EventDatabase:
         clip_state: ClipState,
         clip_url: str | None,
         duration: float | None = None,
+        timing: dict | None = None,
     ) -> EventRecord | None:
         validate_event_id(event_id)
         with self._lock, closing(self._connect()) as conn:
@@ -350,6 +389,17 @@ class EventDatabase:
                 "partial": "Thiếu hình trước hoặc sau sự việc.",
                 "failed": "Không thể tạo clip.",
             }.get(clip_state)
+            if timing:
+                p = record.privacy
+                t = epoch(record.timestamps.onset_utc)
+                p.clip_start_utc = datetime.fromtimestamp(t + timing["start"], timezone.utc).isoformat()
+                p.clip_end_utc = datetime.fromtimestamp(t + timing["end"], timezone.utc).isoformat()
+                p.clip_before_sec = timing["clip_before_sec"]
+                p.clip_after_sec = timing["clip_after_sec"]
+                p.clip_gaps_sec = timing["clip_gaps_sec"]
+                if clip_state == "partial":
+                    p.clip_reason = (f"Có {duration:g}/15 giây · thiếu {max(0, 8-p.clip_before_sec):.2f} giây trước, "
+                                     f"{max(0, 7-p.clip_after_sec):.2f} giây sau · {len(p.clip_gaps_sec)} khoảng mất hình.")
             conn.execute(
                 """
                 UPDATE events

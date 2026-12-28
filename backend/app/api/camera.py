@@ -12,18 +12,31 @@ from typing import Literal
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Request, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from backend.app.ai.dyad_tracker import DyadTracker
-from backend.app.core.adaptation import get, put, fit
+from backend.app.core.adaptation import get, put, fit, readiness
 from backend.app.core.db import VN
 from backend.app.api.operations import events
 
 router = APIRouter(prefix="/api/v1/camera")
 
 
-class Geometry(BaseModel):
+class Revision(BaseModel):
+    environment: str | None = None
+    version: int | None = None
+
+
+class Restricted(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[^\x00-\x1f]+$")
+    points: list[tuple[float, float]] = Field(min_length=3, max_length=32)
+    enabled: bool = True
+
+
+class Geometry(Revision):
+    restricted: list[Restricted] = Field(default_factory=list, max_length=12)
     polygons: list[list[tuple[float, float]]] = Field(default_factory=list, max_length=12)
     points: list[tuple[float, float]] = Field(default_factory=list, max_length=4)
     width_m: float = Field(default=3, gt=0.1, le=100)
@@ -41,6 +54,8 @@ class Decision(BaseModel):
     action: Literal["train", "approve", "rollback", "reset", "quiet", "live", "attest", "reject"]
     reason: str = Field(min_length=3, max_length=200)
     day: str = ""
+    expected_trial: str | None = None
+    expected_active: str | None = None
 
 
 def tracker(cfg, g):
@@ -60,6 +75,26 @@ def tracker(cfg, g):
             raise HTTPException(
                 422, "Chọn đa giác lồi, không tự cắt, nằm trong ảnh và không che toàn màn hình."
             )
+    ids, names = set(), set()
+    shapes = [np.float32(p) for p in g.polygons]
+    for z in g.restricted:
+        z.name = z.name.strip()
+        if not z.name or z.name.casefold() in names or z.id in ids:
+            raise HTTPException(422, "Tên và mã vùng cấm phải riêng biệt.")
+        ids.add(z.id)
+        names.add(z.name.casefold())
+        pts = np.float32(np.array(z.points) * (w, h))
+        if (not np.isfinite(pts).all() or np.any(pts < 0) or np.any(pts > [w,h])
+                or not cv2.isContourConvex(pts) or cv2.contourArea(pts) < 50
+                or len(cv2.convexHull(pts)) != len(pts)
+                or abs(cv2.contourArea(pts) - cv2.contourArea(cv2.convexHull(pts))) > .01):
+            raise HTTPException(422, "Vùng cấm cần đa giác lồi trong hình, không tự cắt.")
+        for other in shapes:
+            if (cv2.intersectConvexConvex(pts, other)[0] > 0
+                    or any(cv2.pointPolygonTest(other, tuple(map(float, pt)), False) >= 0 for pt in pts)
+                    or any(cv2.pointPolygonTest(pts, tuple(map(float, pt)), False) >= 0 for pt in other)):
+                raise HTTPException(422, "Vùng cấm không được chạm hoặc chồng vùng khác.")
+        shapes.append(pts)
     matrix = None
     if g.points:
         if len(g.points) != 4:
@@ -86,6 +121,7 @@ def initialize(app):
             )
         )
         app.worker.dyad_tracker = tracker(app.config, app.geometry)
+        app.worker.restricted = app.geometry.restricted
         app.config.device.shadow_mode = get(c, "quiet", app.config.device.shadow_mode)
         if os.getenv("CHILDWATCH_SCHOOL_MODE") == "1" and not get(c, "approved_live"):
             app.config.device.shadow_mode = True
@@ -111,7 +147,7 @@ def field_review(app, c):
             continue
         if e.origin == "manual" or (e.shadow_mode and e.level == "RED_CONFIRMED"):
             false += int(e.origin == "camera" and e.review.review_state in ("false_positive", "playful"))
-            pending += int(not e.review.training_label)
+            pending += int(e.review.review_state in ("pending","uncertain","acknowledged"))
             missed += int(e.origin == "manual" and e.review.review_state == "confirmed_violence")
     return dict(
         days=days,
@@ -132,13 +168,21 @@ def status(request: Request):
         pending = [
             dict(r)
             for r in c.execute(
-                """SELECT id,features,at FROM samples WHERE environment=?
+                """SELECT id,features,at,
+            CASE WHEN EXISTS(SELECT 1 FROM sample_images i WHERE i.id=samples.id)
+                THEN '/api/v1/camera/normal/' || id || '/thumbnail' END AS thumbnail
+            FROM samples WHERE environment=?
             AND label='pending' ORDER BY at DESC LIMIT 20""",
                 (cp.policy["environment"],),
             )
         ]
+        previous = get(c, "previous", [])
         return dict(
-            geometry=app.geometry,
+            readiness=readiness(rows, cp.policy["minimum"]),
+            previous_version=(previous[-1]["id"] if previous else "default") if cp.active else None,
+            geometry=app.geometry.model_dump(exclude={"environment","version"}),
+            geometry_meta=get(c, "geometry_meta", dict(environment=cp.policy["environment"],
+                version=0, actor="", at=0, can_restore=False)),
             policy=cp.policy,
             active=cp.active,
             trial=cp.trial,
@@ -158,17 +202,50 @@ def status(request: Request):
         )
 
 
+@router.get("/snapshot")
+def snapshot(request: Request):
+    worker = request.app.state.worker
+    if not worker._running or not worker.last_frame_utc or not worker._tamper_ok:
+        raise HTTPException(409, "Chưa có ảnh camera.")
+    return Response(worker.get_latest_jpeg(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/geometry")
 def geometry(request: Request, data: Geometry):
+    return save_geometry(request, data, data)
+
+
+@router.post("/geometry/restore")
+def restore(request: Request, data: Revision):
+    return save_geometry(request, data, None)
+
+
+def save_geometry(request, revision, data):
     app = request.app.state
-    if app.worker._running:
-        raise HTTPException(409, "Dừng camera để lưu vùng đã vẽ.")
-    new = tracker(app.config, data)
     with app.db.tx() as c:
-        put(c, "geometry", data.model_dump())
+        if app.worker._running:
+            raise HTTPException(409, "Dừng camera để lưu vùng đã vẽ.")
+        env = app.worker.companion.policy["environment"]
+        version = get(c, "geometry_meta", {}).get("version", 0)
+        if (revision.environment not in (None, env) or revision.version not in (None, version)
+                or ((data is None or data.restricted or app.geometry.restricted)
+                    and (revision.environment != env or revision.version != version))):
+            raise HTTPException(409, "Cấu hình đã đổi. Hãy lấy lại bản mới.")
+        if data is None:
+            prev = get(c, "geometry_previous")
+            if prev is None:
+                raise HTTPException(409, "Không có bản trước cho góc này.")
+            data = Geometry.model_validate(prev)
+        new = tracker(app.config, data)
+        put(c, "geometry_previous", app.geometry.model_dump(exclude={"environment","version"}))
+        payload = data.model_dump(exclude={"environment","version"})
+        put(c, "geometry", payload)
+        put(c, "geometry_meta", dict(environment=env, version=version+1, can_restore=True,
+            actor=request.state.user["username"], at=time.time()))
         app.geometry = data
+        app.worker.restricted = data.restricted
         app.worker.dyad_tracker = new
-    return data
+    return payload
 
 
 @router.post("/policy")
@@ -188,6 +265,8 @@ def policy(request: Request, data: Policy):
 
             env = uuid4().hex[:12]
             app.geometry = Geometry()
+            app.worker.restricted = []
+            c.execute("DELETE FROM settings WHERE key IN ('geometry_previous','geometry_meta')")
             app.worker.dyad_tracker = tracker(app.config, app.geometry)
             put(c, "geometry", app.geometry.model_dump())
             put(c, "approved_live", False)
@@ -206,6 +285,18 @@ def policy(request: Request, data: Policy):
     return cp.policy
 
 
+@router.get("/normal/{sample}/thumbnail")
+def thumbnail(request: Request, sample: str):
+    cp = request.app.state.worker.companion
+    with cp.db.tx() as c:
+        row = c.execute("""SELECT jpeg FROM sample_images JOIN samples USING(id)
+            WHERE id=? AND environment=? AND label='pending' AND at>=?""",
+            (sample, cp.policy["environment"], time.time()-30*86400)).fetchone()
+        if not cp.policy["consent"] or not row:
+            raise HTTPException(404, "Ảnh không còn khả dụng.")
+        return Response(row[0], media_type="image/jpeg", headers={"Cache-Control":"no-store"})
+
+
 @router.post("/normal/{sample}")
 def normal(request: Request, sample: str, accept: bool):
     cp = request.app.state.worker.companion
@@ -221,6 +312,7 @@ def normal(request: Request, sample: str, accept: bool):
         )
         if not changed.rowcount:
             raise HTTPException(409, "Mẫu không còn chờ duyệt.")
+        c.execute("DELETE FROM sample_images WHERE id=?", (sample,))
         cp.refresh(c)
     return {"ok": True}
 
@@ -237,6 +329,9 @@ def decision(request: Request, data: Decision):
         cp.invalidate(c)
         env = cp.policy["environment"]
         previous = get(c, "previous", [])
+        for key, current in (("expected_trial",cp.trial),("expected_active",cp.active)):
+            if key in data.model_fields_set and getattr(data,key) != (current["id"] if current else None):
+                raise HTTPException(409, "Phiên bản đã thay đổi. Hãy tải lại trước khi quyết định.")
         if action == "approve" and cp.trial:
             evidence = {r["id"]: r["version"] for r in rows}
             if any(evidence.get(key) != version for key, version in cp.trial["sources"].items()):

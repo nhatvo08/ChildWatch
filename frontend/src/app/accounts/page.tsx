@@ -15,6 +15,8 @@ function UserForm({ account, users, onSaved }: {
 }) {
   const first = users.length === 0;
   const [role, setRole] = useState<Role>(account?.role ?? (first ? "admin" : "operator"));
+  const [camera, setCamera] = useState(account?.camera_access ?? true);
+  const [clearLive, setClearLive] = useState(account?.clear_live ?? false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [secret, setSecret] = useState("");
@@ -41,6 +43,7 @@ function UserForm({ account, users, onSaved }: {
     setError("");
     try {
       const result = await saveUser({ username, enabled, role, camera_access,
+        clear_live: role === "admin" && camera_access && clearLive,
         password: password || undefined, totp_secret: secret || undefined });
       onSaved(result);
     } catch {
@@ -57,7 +60,10 @@ function UserForm({ account, users, onSaved }: {
         <span className="cw-muted">2–48 ký tự gồm chữ không dấu, số, dấu chấm, gạch ngang hoặc gạch dưới.</span>
       </label>
       <label className="cw-field">Vai trò
-        <select className="cw-input" value={role} disabled={first} onChange={e => setRole(e.target.value as Role)}>
+        <select className="cw-input" value={role} disabled={first} onChange={e => {
+          setRole(e.target.value as Role);
+          setClearLive(false);
+        }}>
           {Object.entries(ROLES).map(([id, value]) => <option key={id} value={id}>{value}</option>)}
         </select>
       </label>
@@ -84,8 +90,14 @@ function UserForm({ account, users, onSaved }: {
     </fieldset>}
     <div className="flex flex-wrap gap-4 text-sm">
       <label className="flex items-center gap-2"><input name="enabled" type="checkbox" required={first} defaultChecked={account?.enabled ?? true} /> Cho phép đăng nhập</label>
-      <label className="flex items-center gap-2"><input name="camera_access" type="checkbox" defaultChecked={account?.camera_access ?? (first || role === 'operator')} /> Xem camera và phiếu khu vực chính</label>
+      <label className="flex items-center gap-2"><input name="camera_access" type="checkbox" checked={camera}
+        onChange={e => { setCamera(e.target.checked); setClearLive(false); }} /> Xem camera và phiếu khu vực chính</label>
     </div>
+    {role === "admin" && camera && <div className="cw-card space-y-1 p-3">
+      <label className="flex items-center gap-2 text-sm"><input name="clear_live" type="checkbox" checked={clearLive}
+        onChange={e => setClearLive(e.target.checked)} /> Cho phép xem trực tiếp không che mặt</label>
+      <p className="cw-muted">Phải xác thực lại và nêu lý do mỗi lần xem, tối đa 5 phút. Ảnh và đoạn phim lưu lại vẫn che mặt.</p>
+    </div>}
     {error && <p role="alert" className="cw-error">{error}</p>}
     <button className="cw-primary" disabled={busy}>{busy ? "Đang lưu…" : "Lưu tài khoản"}</button>
   </form>;
@@ -142,7 +154,9 @@ export default function AccountsPage() {
           <thead><tr><th>Tài khoản</th><th>Vai trò</th><th>Quyền xem hình</th><th>Xác thực hai bước</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
           <tbody>{users.map(user => <tr key={user.username}>
             <td className="font-medium">{user.username}</td><td>{ROLES[user.role]}</td>
-            <td>{user.camera_access ? "Khu vực chính" : "Không cấp"}</td><td>{user.mfa ? "Đã bật" : "Chưa bật"}</td>
+            <td>{user.camera_access ? "Khu vực chính" : "Không cấp"}
+              {user.clear_live && <p className="cw-muted">Được xem trực tiếp không che mặt</p>}</td>
+            <td>{user.mfa ? "Đã bật" : "Chưa bật"}</td>
             <td>{user.enabled ? "Đang hoạt động" : "Đã khóa"}</td>
             <td><button className="cw-button" onClick={() => setEdit(user)}>Sửa</button></td>
           </tr>)}</tbody>

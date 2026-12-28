@@ -53,6 +53,15 @@ for svc in ntfy.service mediamtx.service safecam.service; do
   fi
 done
 
+# Violence evidence needs source timestamps and a browser-compatible encoder.
+if ffmpeg -hide_banner -loglevel error -f lavfi -i color=s=96x64:r=12:d=1 \
+    -vf "settb=1/1000,setpts='if(lt(N,1),0,N*83)'" -enc_time_base 1:1000 \
+    -an -c:v libx264 -threads 2 -pix_fmt yuv420p -f null -; then
+  ok "H.264 software encoder and timing filter"
+else
+  fail "Cannot encode timestamped incident clips"
+fi
+
 # 5. ChildWatch FastAPI /health check
 HEALTH_JSON="$(curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null || true)"
 if [[ -n "${HEALTH_JSON}" ]]; then

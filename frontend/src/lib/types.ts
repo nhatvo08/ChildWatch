@@ -9,19 +9,20 @@ export type AlertLevel =
   | "RED_CONFIRMED"
   | "PLAY_VETOED";
 
-export type EventKind = "fight" | "bullying_corner" | "fall" | "tamper";
+export type EventKind = "fight" | "bullying_corner" | "fall" | "tamper" | "restricted_entry";
 
 export type StreamSourceType = "rtsp" | "webcam" | "video_file";
 
 export type ReviewState =
   | "pending"
   | "confirmed_violence"
+  | "confirmed_entry"
   | "playful"
   | "false_positive"
   | "uncertain"
   | "acknowledged";
 
-export type IncidentKind = Exclude<EventKind, "tamper">;
+export type IncidentKind = Exclude<EventKind, "tamper" | "restricted_entry">;
 export type ClipState = "building_async" | "ready" | "partial" | "failed" | "purged";
 
 export type TrainingJobType =
@@ -72,6 +73,12 @@ export interface EventPrivacy {
   clip_state: ClipState;
   clip_duration_sec: number | null;
   protected_media: boolean;
+  clip_policy: "legacy_6" | "violence_8_7";
+  clip_before_sec: number | null;
+  clip_after_sec: number | null;
+  clip_start_utc: string | null;
+  clip_end_utc: string | null;
+  clip_gaps_sec: [number, number][];
   clip_reason?: string | null;
   clip_url: string | null;
   auto_purge_days: number;
@@ -84,6 +91,8 @@ export interface EventRecord {
   device_id: string;
   camera_id: string;
   zone_type: string;
+  zone: {id:string; name:string; count:number; unknown_entry:boolean; exited_utc:string|null} | null;
+  linked_ids: string[];
   level: AlertLevel;
   event_kind: EventKind;
   shadow_mode: boolean;
@@ -165,6 +174,7 @@ export interface EventReviewSummary {
   total: number;
   pending: number;
   confirmed_violence: number;
+  confirmed_entry: number;
   playful: number;
   false_positive: number;
   acknowledged: number;
@@ -179,6 +189,7 @@ export interface User {
   role: Role;
   enabled: boolean;
   camera_access: boolean;
+  clear_live?: boolean;
   mfa: boolean;
 }
 export interface SessionInfo {
@@ -219,6 +230,7 @@ export interface DailyReport {
   observed_sec: number;
 }
 export interface Report {
+  zones: {name:string; total:number; confirmed:number; false_positive:number; mean_ack_sec:number|null; linked:number}[];
   waiting_delivery: number;
   last_attempt_utc: string | null;
   days: number;

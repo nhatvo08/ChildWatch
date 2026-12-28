@@ -2,7 +2,15 @@
 
 > Tài liệu này là hợp đồng duy nhất giữa **Backend (`backend/app/core/models.py`)** và **Frontend (`frontend/src/lib/types.ts`)**.
 > Mọi tên trường JSON bắt buộc tuân thủ **`snake_case` khớp 1:1** giữa Pydantic v2 và TypeScript.
-> 41 thao tác HTTP theo OpenAPI (gồm `/health`) và 1 WebSocket. 15 REST ban đầu và WebSocket giữ đường dẫn cũ. Phần mở rộng một camera bên dưới bổ sung phân quyền, xử lý sự cố và học có giám sát.
+> Các thao tác HTTP theo OpenAPI (gồm `/health`) và 2 WebSocket. 15 REST ban đầu và WebSocket giữ đường dẫn cũ. Phần mở rộng một camera bên dưới bổ sung phân quyền, xử lý sự cố và học có giám sát.
+
+### Mở rộng một camera EPIC-08
+
+- EventPrivacy bổ sung clip_policy (legacy_6 mặc định cho dữ liệu cũ, violence_8_7 cho fight và bullying_corner mới), clip_before_sec, clip_after_sec, clip_start_utc, clip_end_utc (null khi chưa có), clip_gaps_sec (mảng cặp giây so với onset_utc). Cửa sổ [T−8,T+7) theo thời gian nguồn. Không chờ xong clip mới gửi phiếu.
+- EventRecord thêm linked_ids (mặc định []) và zone (mặc định null, khi restricted_entry có id, name, count, unknown_entry, exited_utc). Chỉ phiếu này nhận confirmed_entry, không có verified_kind hay nhãn học. Báo cáo thêm zones gồm name,total,confirmed,false_positive,mean_ack_sec,linked.
+- GET camera thêm geometry_meta (version, environment, actor, at, can_restore). Geometry thêm restricted gồm id, name, enabled, points theo tỉ lệ 0–1. POST geometry nhận thêm version, environment để phát hiện cấu hình cũ. POST camera/geometry/restore khôi phục bản trước cùng góc. version và environment bắt buộc khi sửa vùng cấm hoặc phục hồi. GET camera/snapshot trả JPEG đã che.
+- User thêm clear_live mặc định false. Chỉ admin tài khoản cá nhân có camera_access và clear_live mở WSS /ws/private cùng nguồn cho webcam hoặc RTSP. Gửi một JSON {password,otp,reason}, nhận {expires_at} giây Unix rồi từng JPEG nhị phân tối đa 300 giây. Đóng khi rời tab, hết quyền, mất nguồn hoặc hết hạn. Không có API lưu hay tải hình rõ. MJPEG và mọi bằng chứng luôn được che.
+- GET camera thêm pending[].thumbnail (đường dẫn ảnh đã che hoặc null), readiness (days, train và holdout có positive và negative, ready), previous_version. GET camera/normal/{sample}/thumbnail chỉ trả ảnh của mẫu đang chờ duyệt khi còn quyền học. POST camera/decision nhận expected_trial, expected_active để từ chối quyết định trên phiên bản đã đổi. Kết quả đo mới thêm correct (dương tính đúng), false_positive.
 
 ### Quyền và dữ liệu camera
 
@@ -35,9 +43,9 @@ Tiền tố `/api/v1`. Các thao tác trả JSON. Ngày theo giờ Việt Nam, t
 ## 1. Core Enums (Khóa Cứng)
 
 - **`AlertLevel`**: `"NORMAL" | "YELLOW_WATCH" | "YELLOW_REVIEW" | "RED_CONFIRMED" | "PLAY_VETOED"`
-- **`EventKind`**: `"fight" | "bullying_corner" | "fall" | "tamper"`
+- **`EventKind`**: `"fight" | "bullying_corner" | "fall" | "tamper" | "restricted_entry"`
 - **`StreamSourceType`**: `"rtsp" | "webcam" | "video_file"`
-- **`ReviewState`**: `"pending" | "confirmed_violence" | "playful" | "false_positive" | "acknowledged" | "uncertain"`
+- **`ReviewState`**: `"pending" | "confirmed_entry" | "confirmed_violence" | "playful" | "false_positive" | "acknowledged" | "uncertain"`
 - **`ClipState`**: `"building_async" | "ready" | "partial" | "failed" | "purged"`
 - **`TrainingJobType`**: `"download_dataset" | "extract_pose" | "train_2a_dyadgcn" | "train_2b_videomae_small" | "train_fusion" | "export_onnx"`
 - **`JobStatus`**: `"queued" | "running" | "completed" | "failed" | "stopped"`
@@ -143,7 +151,7 @@ Tiền tố `/api/v1`. Các thao tác trả JSON. Ngày theo giờ Việt Nam, t
 | :---: | :--- | :--- | :--- | :--- |
 | 6 | `GET /api/v1/events` | Danh sách sự kiện từ SQLite queue (`runtime/events_queue.db`). | `?level=&limit=50` (`limit` trong `[1, 200]`) | `EventRecord[]` (mảng **Schema 1** sắp xếp mới nhất trước). |
 | 7 | `GET /api/v1/events/{event_id}/keyframe/{idx}` | Trả ảnh JPEG mờ mặt (`idx` chỉ nhận `0`, `1`, `2`; dung lượng `< 150 KB`). | Path: `event_id`, `idx` (`0..2`) | `image/jpeg` binary (`Cache-Control: no-store`). |
-| 8 | `GET /api/v1/events/{event_id}/clip` | Trả clip MP4 6s mờ mặt khi `protected_media` đúng và `clip_state` là `ready` hoặc `partial` (thiếu đoạn). | Path: `event_id` | `video/mp4` binary (`409 Conflict` hoặc `404` nếu đang nén/chưa sẵn sàng). |
+| 8 | `GET /api/v1/events/{event_id}/clip` | Trả clip MP4 6 hoặc 15 giây mờ mặt khi `protected_media` đúng và `clip_state` là `ready` hoặc `partial` (thiếu đoạn). | Path: `event_id` | `video/mp4` binary (`409 Conflict` hoặc `404` nếu đang nén/chưa sẵn sàng). |
 | 9 | `POST /api/v1/events/{event_id}/review` | Giáo viên/giám thị xác minh sự kiện để phục vụ audit & gắn nhãn huấn luyện. | `{ "review_state": "confirmed_violence" \| "playful" \| "false_positive" \| "acknowledged", "note": string }` | `EventRecord` đã cập nhật `review.review_state` và `review.training_label`. |
 
 ### Nhóm D — Training Studio & Quản lý Model (6 REST routes)

@@ -15,9 +15,10 @@ import type { EventFilters, EventRecord, EventsPage, IncidentKind } from "@/lib/
 const statuses = {
   open: "Đang xử lý", closed: "Đã kết luận", pending: "Chờ nhận", acknowledged: "Đã nhận",
   uncertain: "Không chắc", overdue: "Quá hạn", confirmed_violence: "Xác nhận sự cố",
+  confirmed_entry: "Xác nhận vào vùng cấm",
   playful: "Đùa giỡn", false_positive: "Báo nhầm",
 };
-const kinds = [...INCIDENT_KINDS, "tamper"] as const;
+const kinds = [...INCIDENT_KINDS, "restricted_entry", "tamper"] as const;
 
 function MissedForm({ onSaved }: { onSaved: (item: EventRecord) => void }) {
   const [busy, setBusy] = useState(false);
@@ -154,9 +155,10 @@ export default function EventsHistoryPage() {
       <span className="break-all">{notice}</span><button className="shrink-0 underline" onClick={() => setNotice("")}>Đóng</button>
     </div>}
     {filters?.report && <p className="cw-info">Đang đối chiếu báo cáo của ban giám hiệu. Danh sách loại trừ video mẫu và sự cố thiết bị.</p>}
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
       {([
         ["open", page?.open_count], ["closed", page?.closed_count], ["uncertain", summary?.uncertain],
+        ["confirmed_entry", summary?.confirmed_entry],
         ["confirmed_violence", summary?.confirmed_violence], ["playful", summary?.playful], ["false_positive", summary?.false_positive],
       ] as const).map(([state, count]) =>
         <button key={state} onClick={() => change({ state })} aria-pressed={filters?.state === state}
@@ -203,7 +205,9 @@ export default function EventsHistoryPage() {
               return <tr key={item.event_id} className="grid grid-cols-2 items-center md:table-row">
                 <td><time className="text-xs">{formatVietnamTime(item.timestamps.onset_utc)}</time><p className="cw-muted">{eventSource(item)}</p></td>
                 <td>{item.origin === "manual" ? "—" : <span className={`cw-badge ${pres.badgeClass}`}>{pres.label}</span>}</td>
-                <td>{getEventKindLabel(item.event_kind)}{item.review.escalated && <p className="cw-muted">Đã chuyển dự phòng</p>}</td>
+                <td>{getEventKindLabel(item.event_kind)}
+                  {item.zone && <p className="cw-muted">{item.zone.name}</p>}
+                  {item.review.escalated && <p className="cw-muted">Đã chuyển dự phòng</p>}</td>
                 <td><span className={`cw-badge ${getReviewBadgeClass(item.review.review_state)}`}>{reviewLabel(item)}</span>
                   {item.review.overdue && <p className="mt-1 text-xs font-semibold text-rose-800 dark:text-rose-300">Quá hạn</p>}
                 </td>

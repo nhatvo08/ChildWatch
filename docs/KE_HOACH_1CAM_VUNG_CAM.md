@@ -1,6 +1,6 @@
 # ChildWatch · Kế hoạch nâng cấp một camera
 
-**Trạng thái đề xuất** · Cơ sở đối chiếu là commit `61dff75`. Tài liệu mô tả đầu ra cần xây dựng. [Mở bản minh họa tương tác](MINH_HOA_1CAM.html) trong trình duyệt để thử các thao tác bằng dữ liệu giả lập. Chưa thay đổi luồng camera, dữ liệu hay mô hình đang chạy.
+**Đặc tả ban đầu** · Cơ sở đối chiếu là commit `61dff75`. Tài liệu mô tả đầu ra cần xây dựng. [Mở bản minh họa tương tác](MINH_HOA_1CAM.html) trong trình duyệt để thử các thao tác bằng dữ liệu giả lập. Xem [biên bản triển khai và kiểm thử](KIEM_THU_EPIC_08.md) cho kết quả hiện tại.
 
 | Người dùng cần | Đầu ra nhìn thấy | Điều kiện nghiệm thu chính |
 |---|---|---|

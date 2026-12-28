@@ -270,7 +270,7 @@ export function TrainingStudio() {
   return (
     <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border dark:border-graphite-border pb-4">
-        <h1 className="text-xl font-semibold tracking-tight">Training Studio</h1>
+        <h1 className="text-xl font-semibold tracking-tight">Dạy camera</h1>
         <button
           type="button"
           onClick={() => void refreshAll()}
@@ -281,7 +281,9 @@ export function TrainingStudio() {
         </button>
       </header>
 
-      <CameraPanel onCapability={setCanTrain} />
+      <CameraPanel onCapability={setCanTrain} running={wsConnected ? telemetry?.stream_running : undefined} />
+      <details className="space-y-5">
+        <summary className="cursor-pointer font-semibold">Nâng cao · Thiết bị, dữ liệu và huấn luyện</summary>
       {/* Thanh chỉ số thiết bị gọn */}
       <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
@@ -646,6 +648,7 @@ export function TrainingStudio() {
           <span>{notifBusy ? "Đang gửi..." : "Gửi tin nhắn thử"}</span>
         </button>
       </section>
+      </details>
     </div>
   );
 }
