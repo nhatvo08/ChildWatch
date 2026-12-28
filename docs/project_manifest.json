@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "last_synced_utc": "2026-12-28T07:54:31Z",
+  "last_synced_utc": "2026-12-28T08:25:32Z",
   "project": {
     "name": "ChildWatch (SafeCam AI)",
     "profile": "Full Config A",
@@ -164,6 +164,15 @@
       "status": "in_progress",
       "verification_label": "ĐÃ ĐO THẬT",
       "evidence": "Windows, commit 1a5caa9. pytest -v backend/tests 34/34 × 3, typecheck và Next build × 3, 5 trang ở 3 kích thước, verify-pack và gói Jetson × 3, mã thoát 0. Phát trọn 3 clip × 3 vòng, còn 2/3 phiếu vàng nhầm ở clip đùa giỡn. Xem docs/KIEM_THU_1CAM.md. CHƯA KIỂM CHỨNG TRÊN JETSON. Chưa có dữ liệu theo dõi 7 và 14 ngày tại trường."
+    },
+    {
+      "id": "EPIC-08",
+      "prompt": "Kế hoạch một camera",
+      "title": "Clip bạo lực 8 giây trước và 7 giây sau mốc bắt đầu, báo vào vùng cấm, admin xem riêng và Dạy camera",
+      "owner": "neon high",
+      "status": "pending",
+      "verification_label": "CHƯA KIỂM CHỨNG TRÊN JETSON",
+      "evidence": "Đặc tả trong docs/KE_HOACH_1CAM_VUNG_CAM.md. Chỉ thử bản minh họa docs/MINH_HOA_1CAM.html bằng Chrome ngoại tuyến ở 375, 768 và 1440 px (node runtime/qa/plancheck.cjs, exit 0). Chưa triển khai vào ứng dụng."
     }
   ]
 }
