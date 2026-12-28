@@ -10,8 +10,8 @@ writeQueueSize: 512
 
 rtsp: yes
 rtspAddress: 127.0.0.1:8554
-rtspTransports: [tcp]
-rtspEncryption: "no"
+protocols: [tcp]
+encryption: "no"
 
 rtmp: no
 hls: no

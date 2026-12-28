@@ -30,6 +30,18 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT))
+from backend.app.ai.trt_pack import FILES, verify_sources
+
+REQUIRED = {
+    "backend/app/ai/trt_pack.py", "backend/app/ai/trt_runtime.py", "backend/app/ai/yunet.py",
+    "deploy/jetson/check_fp16_clip.py", "deploy/jetson/systemd/safecam.service",
+    "deploy/jetson/gate.py", "deploy/jetson/02_build_trt_engines.sh",
+    "deploy/jetson/install_jetson.sh", "deploy/jetson/verify_jetson_live.sh",
+    "deploy/jetson/mediamtx.yml", "models/onnx/SHA256SUMS",
+} | {"models/onnx/" + n for n in FILES} | {
+    "frontend/out/" + route + "index.html" for route in ("", "events/", "reports/", "accounts/", "training/")
+}
 OUT_DIR = REPO_ROOT / "runtime" / "jetson_bundle"
 
 INCLUDE_ROOTS: tuple[str, ...] = (
@@ -87,7 +99,7 @@ def should_include(rel_path: Path) -> bool:
     for part in rel_path.parts:
         if part in FORBIDDEN_PARTS:
             return False
-    if rel_path.suffix.lower() in (".pyc", ".pyo", ".pt", ".pth", ".ckpt"):
+    if rel_path.suffix.lower() in (".pyc", ".pyo", ".pt", ".pth", ".ckpt", ".engine", ".plan"):
         return False
     return True
 
@@ -99,10 +111,7 @@ def build_bundle(output_dir: Path) -> dict[str, Any]:
 
     included_files: list[str] = []
     models = REPO_ROOT / "models/onnx"
-    for entry in (models / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
-        digest, name = entry.split()
-        if Path(name).name != name or sha256_file(models / name) != digest:
-            raise ValueError("ONNX pack integrity failure")
+    verify_sources(models)
     for route in ("", "events", "reports", "accounts", "training"):
         if not (REPO_ROOT / "frontend/out" / route / "index.html").is_file():
             raise ValueError("Missing frontend route: " + route)
@@ -132,6 +141,8 @@ def build_bundle(output_dir: Path) -> dict[str, Any]:
                     tf.add(item, arcname=arcname)
                 included_files.append(rel.as_posix())
 
+    if not REQUIRED.issubset(included_files):
+        raise ValueError(f"Missing runtime files: {sorted(REQUIRED.difference(included_files))}")
     archive_sha = sha256_file(archive_path)
     release = dict(
         target="orin-nano-8gb-1cam",
@@ -170,14 +181,28 @@ def verify_bundle(output_dir: Path) -> int:
         print("[FAIL] Missing SHA256SUMS or bundle_manifest.json", file=sys.stderr)
         return 1
     parts = sums_path.read_text(encoding="utf-8").strip().split()
-    expected_sha, fname = parts[0], parts[1]
+    if len(parts) != 2 or parts[1] != "childwatch_jetson_runtime.tar.gz":
+        print("[FAIL] Unexpected bundle checksum entry", file=sys.stderr)
+        return 1
+    expected_sha, fname = parts
     archive_path = output_dir / fname
     actual_sha = sha256_file(archive_path)
     if actual_sha != expected_sha:
         print(f"[FAIL] SHA256 mismatch: {actual_sha} != {expected_sha}", file=sys.stderr)
         return 1
     m = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not m.get("has_frontend_out") or len(m.get("onnx_files", [])) != 4:
+    with tarfile.open(archive_path, "r:gz") as tf:
+        members = tf.getmembers()
+        names = {entry.name.removeprefix("childwatch-runtime/") for entry in members}
+        if (not REQUIRED.issubset(names) or len(names) != len(members)
+                or any(not entry.isfile() or not entry.name.startswith("childwatch-runtime/")
+                       or ".." in Path(entry.name).parts or not should_include(Path(entry.name).relative_to("childwatch-runtime"))
+                       for entry in members)):
+            print("[FAIL] Unexpected or missing runtime files", file=sys.stderr)
+            return 1
+    if (not m.get("has_frontend_out") or len(m.get("onnx_files", [])) != 4
+            or m.get("archive_sha256") != actual_sha or m.get("file_count") != len(names)
+            or m.get("archive_bytes") != archive_path.stat().st_size):
         print(f"[FAIL] Incomplete runtime bundle: {m}", file=sys.stderr)
         return 1
     print(

@@ -4,6 +4,14 @@
 > Mọi tên trường JSON bắt buộc tuân thủ **`snake_case` khớp 1:1** giữa Pydantic v2 và TypeScript.
 > Các thao tác HTTP theo OpenAPI (gồm `/health`) và 2 WebSocket. 15 REST ban đầu và WebSocket giữ đường dẫn cũ. Phần mở rộng một camera bên dưới bổ sung phân quyền, xử lý sự cố và học có giám sát.
 
+### Chẩn đoán TensorRT trên `GET /health`
+
+Các trường bổ sung không thay đổi `pipeline_mode=dual_stream_onnx` hay tên mô hình trên giao diện.
+
+- `session_providers` có bốn khóa `pose`, `dyad`, `video`, `yunet`. Khi chạy trực tiếp trên Jetson, mỗi giá trị là `["TensorRT"]`, `ort_providers` là danh sách trống. Máy phát triển có thể dùng ONNX Runtime hoặc OpenCV.
+- `trt_execution` là đối tượng theo tên `pose_672x384`, `dyadgcn_lite`, `videomae_v2_small`, `yunet_mit`. Mỗi mục gồm `engine_sha256` (chuỗi hex 64 ký tự), `fp16_layers`, `successful_runs` và `errors` (số nguyên không âm). Đếm lớp tính toán có đầu vào và đầu ra FP16 qua Engine Inspector. Có thể có lớp dùng FP32. Chỉ tính lần suy luận hoàn thành với đầu ra hữu hạn sau khi chạy thử khởi động.
+- `verified_trt_fp16` là danh sách tên có lớp FP16, đã xử lý dữ liệu và không có lỗi trong phiên dịch vụ hiện tại. Khi chạy ngoài bộ TensorRT trực tiếp, trả `trt_execution={}` và `verified_trt_fp16=[]`. Cờ `inference_pack_ready.trt` chỉ thể hiện sự hiện diện tệp. Nghiệm thu còn so mã băm với bộ đã kiểm tra trên máy.
+
 ### Mở rộng một camera EPIC-08
 
 - EventPrivacy bổ sung clip_policy (legacy_6 mặc định cho dữ liệu cũ, violence_8_7 cho fight và bullying_corner mới), clip_before_sec, clip_after_sec, clip_start_utc, clip_end_utc (null khi chưa có), clip_gaps_sec (mảng cặp giây so với onset_utc). Cửa sổ [T−8,T+7) theo thời gian nguồn. Không chờ xong clip mới gửi phiếu.

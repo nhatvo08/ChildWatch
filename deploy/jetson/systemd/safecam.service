@@ -15,6 +15,7 @@ Environment=CHILDWATCH_AUTOSTART_CAMERA=true
 Environment=CHILDWATCH_AUTOSTART_SOURCE_TYPE=rtsp
 Environment=CHILDWATCH_AUTOSTART_SOURCE_URI=rtsp://127.0.0.1:8554/cam1
 Environment=CHILDWATCH_JETSON_NVDEC=true
+Environment=CHILDWATCH_TRT_REQUIRED=1
 EnvironmentFile=/etc/childwatch/childwatch.env
 ExecStart=/opt/childwatch-runtime/.venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
 NotifyAccess=main

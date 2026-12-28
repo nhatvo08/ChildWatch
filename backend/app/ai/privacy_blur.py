@@ -236,6 +236,7 @@ class DoubleFaceBlur:
         nms_threshold: float = 0.30,
         pose_head_expand_ratio: float = 0.35,
         fail_closed: bool = True,
+        native_yunet: Any | None = None,
     ) -> None:
         self.yunet_onnx_path = Path(yunet_onnx_path) if yunet_onnx_path else None
         self.conf_threshold = float(conf_threshold)
@@ -245,7 +246,13 @@ class DoubleFaceBlur:
         self._lock = threading.Lock()
         self._detector: Any | None = None
         self._detector_size: tuple[int, int] = (320, 320)
-        self._load_yunet()
+        self._native = native_yunet is not None
+        if self._native:
+            from .yunet import YuNet
+
+            self._detector = YuNet(native_yunet, self.conf_threshold, self.nms_threshold)
+        else:
+            self._load_yunet()
 
     @property
     def yunet_ready(self) -> bool:
@@ -276,10 +283,13 @@ class DoubleFaceBlur:
             return []
         height, width = frame.shape[:2]
         with self._lock:
-            if (width, height) != self._detector_size:
-                self._detector.setInputSize((width, height))
-                self._detector_size = (width, height)
-            _, detections = self._detector.detect(frame)
+            if self._native:
+                detections = self._detector.detect(frame)
+            else:
+                if (width, height) != self._detector_size:
+                    self._detector.setInputSize((width, height))
+                    self._detector_size = (width, height)
+                _, detections = self._detector.detect(frame)
         if detections is None or len(detections) == 0:
             return []
 

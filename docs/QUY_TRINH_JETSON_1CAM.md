@@ -1,10 +1,10 @@
 # ChildWatch trên Jetson Orin Nano 8 GB và một camera IP
 
-**Bản ứng dụng 334a542 | Hướng dẫn cho kỹ thuật viên tại bàn thử**
+**Bản chạy TensorRT 10 | Hướng dẫn cho kỹ thuật viên tại bàn thử**
 
 Mục tiêu đầu tiên là thấy hình đã che mặt trên trình duyệt, có phiếu khi một người vào vùng cấm và máy tự nối lại sau khi mất tín hiệu. Chỉ dùng cảnh thử được phép, ưu tiên người lớn tham gia thử. Giữ chế độ im lặng trong giai đoạn đánh giá.
 
-**CHƯA KIỂM CHỨNG TRÊN JETSON.** Gói hiện tại dùng để thử nội bộ. Ngay cả khi nhìn thấy hình, bản này vẫn thiếu bằng chứng thực thi FP16 cho cả bốn mô hình. Xem điểm dừng ở bước 8 trước khi lên lịch sử dụng tại trường.
+**CHƯA KIỂM CHỨNG TRÊN JETSON.** Gói dành cho thử nội bộ. Dịch vụ Jetson bắt buộc nạp bốn engine TensorRT dựng ngay trên máy. Chạy đủ các tình huống ở bước 7 và đối chiếu bằng chứng từng mô hình ở bước 8 trước khi lên lịch sử dụng tại trường.
 
 | Chặng | Làm tại | Đầu ra để đi tiếp |
 |---|---|---|
@@ -44,7 +44,7 @@ Cần thấy `aarch64` và đủ dung lượng cho mô hình, bộ nhớ đệm 
 
 ## 2. Mang mô hình từ Windows sang Jetson
 
-Đã có [gói thử đã kiểm tra](KIEM_THU_EPIC_08.md) trong `runtime/jetson_bundle`. Bản GitHub không chứa trọng số. Dùng gói trên máy phát triển hoặc dựng lại ở máy có đủ bốn tệp ONNX, cấu hình, môi trường Python và thư viện giao diện. Chỉ cần chạy khối dưới nếu mã hoặc mô hình thay đổi.
+Gói nằm trong `runtime/jetson_bundle`. Bản GitHub không chứa trọng số. Dựng lại khi mã hoặc mô hình thay đổi trên máy phát triển có đủ bốn tệp ONNX, cấu hình và thư viện giao diện. Không dùng gói cũ 334a542 cho hướng dẫn này.
 
 ~~~powershell
 Set-Location F:\ChildWatch
@@ -63,20 +63,20 @@ Set-Location F:\ChildWatch
 .venv/Scripts/python.exe -B deploy/jetson/package_for_jetson.py --verify
 if ($LASTEXITCODE) { throw "Không chuyển gói lỗi" }
 $dest = "jetson@192.168.1.100"
-ssh $dest "mkdir -p ~/cw-test-334a542"
+ssh $dest "mkdir -p ~/cw-test-trt10"
 if ($LASTEXITCODE) { throw "Kiểm tra SSH" }
 Push-Location runtime/jetson_bundle
 Get-FileHash childwatch_jetson_runtime.tar.gz -Algorithm SHA256
-scp childwatch_jetson_runtime.tar.gz SHA256SUMS bundle_manifest.json "${dest}:cw-test-334a542/"
+scp childwatch_jetson_runtime.tar.gz SHA256SUMS bundle_manifest.json "${dest}:cw-test-trt10/"
 $copyStatus = $LASTEXITCODE
 Pop-Location
 if ($copyStatus) { throw "Chuyển gói chưa thành công" }
 ~~~
 
-**Trên Jetson mới, tại bàn thử.** So sánh mã băm với máy gửi. Tệp SHA256SUMS đi cùng gói chỉ giúp kiểm tra tính toàn vẹn. Xác thực nguồn trước khi giải nén. Gói đã đóng lần cuối cho mã `334a542` có SHA-256 `bc94084f5ff86801f48ebc05dba018ba86af51e5cddbbd70c1f3ae27e77b9d88`. Dựng lại có thể đổi mã băm.
+**Trên Jetson mới, tại bàn thử.** So sánh mã băm với máy gửi và bản ghi phát hành đã xác thực. SHA256SUMS đi cùng gói chỉ kiểm tra tính toàn vẹn. Mỗi lần dựng có thể tạo mã băm khác.
 
 ~~~bash
-cd ~/cw-test-334a542
+cd ~/cw-test-trt10
 sha256sum -c SHA256SUMS
 tar -tzf childwatch_jetson_runtime.tar.gz | head
 ~~~
@@ -86,7 +86,7 @@ Chỉ tiếp tục khi có `OK` và đường dẫn trong gói nằm dưới `ch
 ~~~bash
 (
   set -e
-  cd ~/cw-test-334a542
+  cd ~/cw-test-trt10
   test ! -e /opt/childwatch-runtime
   work=$(mktemp -d)
   tar -xzf childwatch_jetson_runtime.tar.gz -C "$work" --no-same-owner
@@ -107,7 +107,7 @@ cd /opt/childwatch-runtime
 sudo bash deploy/jetson/install_jetson.sh
 ~~~
 
-Bộ cài tạo môi trường Python, cấu hình mẫu trong `/etc/childwatch` và bật tự khởi động dịch vụ. Nó có thể dựng engine ngay nếu có trtexec. Hoàn thành cấu hình trước khi khởi động lại máy. Nếu dừng ở bước OpenCV, sửa OpenCV hệ thống có GStreamer và FaceDetectorYN, rồi chạy lại bộ cài. Tránh cài bản OpenCV từ pip che khuất bản của JetPack.
+Bộ cài tạo môi trường Python, cấu hình mẫu trong `/etc/childwatch` và bật tự khởi động dịch vụ. Bộ cài tự dựng bốn engine và chạy thử với dữ liệu đầu vào bằng 0. Bước này cần thời gian và bộ nhớ, nên đóng ứng dụng dùng GPU trước khi cài. Hoàn thành cấu hình trước khi khởi động lại máy. Nếu dừng ở bước OpenCV, sửa OpenCV hệ thống có GStreamer, rồi chạy lại bộ cài. Tránh cài bản OpenCV từ pip che khuất bản của JetPack.
 
 ~~~bash
 cd /opt/childwatch-runtime
@@ -116,12 +116,12 @@ for plugin in rtspsrc rtph264depay h264parse nvv4l2decoder nvvidconv appsink
 do
   gst-inspect-1.0 "$plugin" >/dev/null || echo "THIEU $plugin"
 done
-sudo -u safecam .venv/bin/python -c 'import cv2,re; print(cv2.__file__); assert re.search(r"GStreamer:\s+YES",cv2.getBuildInformation()) and hasattr(cv2,"FaceDetectorYN")'
-sudo -u safecam .venv/bin/python -c 'import onnxruntime as o; print(o.get_available_providers())'
+sudo -u safecam .venv/bin/python -c 'import cv2,re; print(cv2.__file__); assert re.search(r"GStreamer:\s+YES",cv2.getBuildInformation())'
+sudo -u safecam .venv/bin/python -c 'import tensorrt as trt, ctypes; print(trt.__version__); ctypes.CDLL("libcudart.so.12")'
 chronyc tracking
 ~~~
 
-Không được có dòng `THIEU`. Nếu thiếu ONNX Runtime, chọn wheel GPU đã xác minh đúng aarch64, phiên bản Python, JetPack, CUDA và TensorRT trên máy. Đặt wheel vào thư mục mà safecam đọc được. Dùng `sudo -u safecam .venv/bin/pip install /duong-dan/ten-wheel.whl` với tên thật rồi kiểm tra lại. Cần thấy `TensorrtExecutionProvider` để thử tăng tốc theo yêu cầu dự án. Cảnh báo `ACTION REQUIRED` trong bộ cài cần được giải quyết dù script trả mã 0.
+Không được có dòng `THIEU`. Cần TensorRT 10.x, CUDA 12 và Python hệ thống của JetPack. Bộ cài dùng gói `python3-libnvinfer`. Nếu thiếu, kiểm tra kho NVIDIA đúng bản JetPack rồi cài lại. Dịch vụ mặc định `CHILDWATCH_TRT_REQUIRED=1` chạy trực tiếp bốn engine, không cần wheel ONNX Runtime hay PyTorch. Không tắt biến này để né lỗi.
 
 ~~~bash
 cd /opt/childwatch-runtime
@@ -129,17 +129,36 @@ sudo -u safecam bash deploy/jetson/02_build_trt_engines.sh --check
 ls -lh models/trt/*_fp16.engine
 ~~~
 
-Nếu thiếu engine, chạy `sudo -u safecam bash deploy/jetson/02_build_trt_engines.sh` tại Jetson, rồi kiểm tra lại đủ bốn tệp có dung lượng khác 0. Lệnh `--check` có thể báo thiếu nhưng vẫn trả mã 0. Không chép engine dựng từ máy Windows. Khi chưa chạy camera có thể đo riêng bằng `sudo -u safecam bash deploy/jetson/02_build_trt_engines.sh --benchmark-25w`. Nhật ký ở `runtime/jetson_trt_benchmark_25w.log`. Đo engine rời và xác nhận ứng dụng dùng engine là hai phép thử riêng.
+Nếu thiếu engine, sai mã băm, đổi ONNX, JetPack, TensorRT hoặc chuyển bo, dừng dịch vụ trong thời gian bảo trì và dựng lại trên chính Jetson. Không dùng engine từ Windows. Kiểm tra trả mã khác 0 nếu thiếu hoặc sai tệp.
+
+~~~bash
+cd /opt/childwatch-runtime
+sudo systemctl stop safecam
+sudo -u safecam bash deploy/jetson/02_build_trt_engines.sh
+sudo -u safecam bash deploy/jetson/02_build_trt_engines.sh --check
+sudo -u safecam .venv/bin/python -m backend.app.ai.trt_runtime
+~~~
+
+Đầu ra gồm bốn dòng có số lớp FP16 lớn hơn 0 và `probe OK`. File `models/trt/fp16.json` đối chiếu bốn engine với bốn ONNX và fusion_config.json. Chỉ dùng nguồn và engine từ máy quản trị tin cậy. Kiểm tra mã băm không thay thế chữ ký phát hành.
+
+**Thử trước khi mở camera** bằng một clip cục bộ đã được phép, có hai người ở gần nhau liên tục trong 30 giây đầu. Thay đường dẫn thật, bảo đảm safecam đọc được tệp. Chương trình không ghi ảnh hay tạo phiếu. Giữ dịch vụ dừng trong phép thử này để tránh nạp đôi mô hình.
+
+~~~bash
+cd /opt/childwatch-runtime
+sudo -u safecam .venv/bin/python -m deploy.jetson.check_fp16_clip /duong-dan/canh-thu.mp4
+~~~
+
+Phải có ba dòng round 1–3. Mỗi lượt có số lần chạy dương cho bốn mô hình và có kết quả hợp nhất. Nếu thiếu cặp người liên tục, kiểm tra clip và kết quả nhận diện. Khi cần đo engine riêng với trtexec, dùng `sudo -u safecam bash deploy/jetson/02_build_trt_engines.sh --benchmark-25w`. Nhật ký ở `runtime/jetson_trt_benchmark_25w.log`. Các bài thử độc lập không cộng vào số lượt camera thật. Với máy đã cấu hình xong, khởi động lại safecam sau bảo trì và kiểm tra bước 6.
 
 ## 4. Kết nối camera IP
 
 1. Đặt IP ổn định cho camera và Jetson. Xác nhận đường dẫn luồng với nhà sản xuất. Ví dụ đường dẫn cuối thường gặp là `/Streaming/Channels/101`, `/cam/realmonitor?channel=1&subtype=0` hoặc `/stream1`. Chọn đúng luồng **H.264**. Chuỗi giải mã hiện tại dùng rtph264depay và h264parse.
-2. **Kiểm tra phiên bản MediaMTX trước khi chạy.** Bộ cài mặc định lấy v1.9.3 nếu chưa có tệp thực thi. Theo [cấu hình chính thức v1.9.3](https://raw.githubusercontent.com/bluenviron/mediamtx/v1.9.3/mediamtx.yml), hai khóa toàn cục là `protocols` và `encryption`. Gói 334a542 đang dùng tên mới. Với đúng v1.9.3, sửa hai dòng đầu tương ứng trong bản cài trên Jetson như bên dưới. Giữ `rtspTransport: tcp` bên trong `paths.cam1`. Nếu cài sẵn phiên bản khác, đối chiếu mẫu của chính phiên bản đó.
+2. **Kiểm tra phiên bản MediaMTX trước khi chạy.** Bộ cài mặc định lấy v1.9.3 nếu chưa có tệp thực thi. Theo [cấu hình chính thức v1.9.3](https://raw.githubusercontent.com/bluenviron/mediamtx/v1.9.3/mediamtx.yml), hai khóa toàn cục là `protocols` và `encryption`. Gói đã dùng đúng hai khóa này. Đối chiếu ba dòng dưới đây khi kiểm tra máy đang có bản cũ. Giữ `rtspTransport: tcp` bên trong `paths.cam1`. Nếu cài sẵn phiên bản khác, đối chiếu mẫu của chính phiên bản đó.
 
 ~~~bash
 cd /opt/childwatch-runtime
 /usr/local/bin/mediamtx --version
-sudoedit deploy/jetson/mediamtx.yml
+grep -E '^(protocols|encryption|rtspAddress):' deploy/jetson/mediamtx.yml
 ~~~
 
 ~~~yaml
@@ -242,7 +261,7 @@ Lần đầu nạp mô hình có thể lâu. Kiểm tra lại sau khi có hình 
 | Hình trực tiếp | `camera_ok=true`, `nvdec_active=true`, `last_frame_utc` tiến lên và cách hiện tại dưới 5 giây |
 | Thời gian | `clock_offset_ms` có giá trị, trị tuyệt đối tối đa 100 ms |
 | Suy luận | `pipeline_mode=dual_stream_onnx`, `yunet_ready=true`, bốn mục models đều có onnx=true |
-| Tăng tốc | Trong `session_providers` của pose, dyad và video, mục đầu là TensorrtExecutionProvider. Bước 8 còn kiểm tra bằng chứng thực thi từng mô hình |
+| Tăng tốc | `session_providers` của pose, dyad, video và yunet đều là `["TensorRT"]`. `ort_providers` trống là bình thường. Xem bước 8 để kiểm tra các lượt chạy |
 
 1. Đăng nhập `https://192.168.1.100` bằng admin, mật khẩu và mã xác thực. Phải thấy hình đã che mặt trong **Giám sát**. Nếu còn lộ mặt trên luồng mặc định, dừng thử, kiểm tra YuNet và điều kiện ánh sáng.
 2. Khi đã đăng nhập thành công, xóa riêng hai dòng khởi tạo ADMIN_PASSWORD và ADMIN_TOTP trong tệp env. Giữ khóa xác thực an toàn trong ứng dụng của người phụ trách. Chạy `sudo systemctl restart safecam mediamtx` và đăng nhập lại. Hai biến khởi tạo chỉ được dùng khi kho tài khoản trống.
@@ -300,7 +319,11 @@ tail -20 "$logdir/verify.log"
 echo "Exit $result"
 ~~~
 
-**Điểm dừng của bản 334a542.** Trình kiểm tra [gate.py](../deploy/jetson/gate.py) yêu cầu `verified_trt_fp16` có đủ pose_672x384, dyadgcn_lite, videomae_v2_small và yunet_mit. Hiện YuNet chạy qua OpenCV, /health chưa cung cấp bằng chứng thực thi FP16 cho cả bốn. Dự kiến xuất hiện `No per-model FP16 execution proof for all 4 models`. Ghi **chưa đạt** và chuyển cho nhóm phát triển kiểm tra đường thực thi cùng phép đo từng mô hình. Không tự đặt cờ, sửa kết quả hay bỏ qua bước này. Có thể tiếp tục đo trong phòng thử.
+**Đọc bằng chứng FP16.** Trên luồng camera thử đã được phép, cho hai người lớn đi gần nhau đủ lâu để theo dõi cùng cặp qua tối thiểu 16 khung hình. Mỗi lần khởi động lại dịch vụ đều phải thử lại. Đọc `/health` trước và sau tình huống để kiểm tra bộ đếm tăng. Nếu camera chỉ thấy phòng trống, hai nhánh phân tích cặp người có thể chưa chạy.
+
+- `trt_execution` có bốn mục pose_672x384, dyadgcn_lite, videomae_v2_small và yunet_mit. Mỗi mục cần `fp16_layers > 0`, `successful_runs > 0`, `errors = 0`. Mã `engine_sha256` phải khớp tệp đang cài. Dữ liệu giả lúc khởi động không được tính.
+- `verified_trt_fp16` phải có đủ bốn tên. [Cổng nghiệm thu](../deploy/jetson/gate.py) chặn khi bằng chứng thiếu hoặc lỗi. Nếu lỗi thực thi, xem nhật ký, khắc phục nguyên nhân, khởi động lại và thử lại cả ba vòng.
+- Bộ đếm lớp dùng [TensorRT Engine Inspector](https://docs.nvidia.com/deeplearning/tensorrt/archives/tensorrt-1030/api/python_api/infer/Core/EngineInspector.html) để kiểm tra đầu vào và đầu ra FP16 của lớp tính toán trong engine đã chạy. Có thể có lớp FP32 và phép tích lũy FP32. Không suy ra mọi phép tính đều dùng 16 bit. Phải đối chiếu độ chính xác, mức che mặt và hiệu năng trên nguồn thật riêng.
 
 **Đo ổn định 24 giờ.** Chạy trong phiên terminal bền vững, có người giám sát và đủ dung lượng. Ghi nhận riêng khoảng nghỉ và lúc có chuyển động. Kết thúc tự động sau 24 giờ bằng timeout thường trả 124. Kiểm tra số dòng và khoảng thời gian thực.
 
@@ -348,7 +371,7 @@ chronyc tracking
 | Lỗi chứng thư, mã xác thực hoặc xem riêng | Kiểm tra thời gian, SAN, CA, quyền camera và xem riêng. Dùng mã mới. Kiểm tra chuyển tiếp HTTPS, Host và WebSocket của nginx |
 | Tin không đến | Xác minh chế độ im lặng, ca đang trực, IP riêng, CA, token gửi, quyền đọc và đúng tên kênh. Kiểm tra thiết bị nhận khi khóa màn hình |
 | Clip ngắn hoặc phát chậm | Kiểm tra mất khung, đệm trước mốc, ít nhất 7 giây sau mốc, dung lượng và `ffmpeg -encoders` có libx264. Dùng mã hóa phần mềm trên bo này |
-| Có engine nhưng kiểm tra vẫn lỗi | Đọc từng dòng BLOCKED. Kiểm tra wheel và nhà cung cấp thực thi. Xem giới hạn FP16 tại bước 8 |
+| Có engine nhưng kiểm tra vẫn lỗi | Đọc từng dòng BLOCKED. Kiểm tra thư viện JetPack, fp16.json và số lượt thực thi từng nhánh. Xem giới hạn FP16 tại bước 8 |
 | Vùng báo sai sau khi di chuyển máy | Dừng camera, ghi nhận đổi góc, thiết lập vùng lại, kiểm tra bằng cách đi qua ranh giới. Không lấy cảnh cũ làm nền của góc mới |
 
 **Cập nhật thiết bị đã có dữ liệu.** Hẹn thời gian bảo trì và bố trí người trực thay thế. Dừng ghi trước khi sao lưu nhất quán cơ sở dữ liệu, clip, cấu hình và bản chạy vào kho mã hóa. Kiểm tra khả năng phục hồi bản sao. Đặt archive, release.json và release.sig cùng thư mục. Dùng công cụ tin cậy của bản đang chạy, khóa công khai và số phiên bản đã quản lý theo [quy trình phát hành](../deploy/jetson/README.md).

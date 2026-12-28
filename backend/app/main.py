@@ -112,7 +112,8 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
                         fall_channel_enabled=config.pipeline.channels.fall_rule_F,
                     )
                 except Exception:
-                    pass
+                    if worker.backend.native:
+                        raise RuntimeError("Unable to start configured Jetson camera") from None
         try:
             yield
         finally:
@@ -187,6 +188,9 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
         models = _inspect_model_artifacts(config, paths)
         ready_onnx = all(item["onnx"] for item in models.values())
         ready_trt = all(item["trt"] for item in models.values())
+        evidence = {k: session.evidence() for k, session in worker.backend.native.items()}
+        verified = sorted(k for k, item in evidence.items()
+                          if item["successful_runs"] and item["fp16_layers"] and not item["errors"])
         return {
             "status": "ok",
             "version": APP_VERSION,
@@ -200,12 +204,15 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
             "tier2b_videomae_small_enabled": config.pipeline.tier2b_videomae_small_enabled,
             "pipeline_mode": worker.backend.mode,
             "ort_providers": worker.backend._ort_provider_names,
+            "trt_execution": evidence,
+            "verified_trt_fp16": verified,
             "session_providers": {
                 k: v.get_providers() if v is not None else []
                 for k, v in (
                     ("pose", worker.backend._pose_ort),
                     ("dyad", worker.backend._dyad_ort),
                     ("video", worker.backend._vmae_ort),
+                    ("yunet", worker.backend.native.get("yunet_mit")),
                 )
             },
             "yunet_ready": worker.privacy_blur.yunet_ready,

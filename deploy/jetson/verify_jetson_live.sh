@@ -62,12 +62,20 @@ else
   fail "Cannot encode timestamped incident clips"
 fi
 
+# Validate the installed plans and compare against the actual running process.
+APP_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+if sudo -u safecam bash "$APP_DIR/deploy/jetson/02_build_trt_engines.sh" --check; then
+  ok "All four locally built plans match the source pack"
+else
+  fail "Engine pack missing, stale or corrupt"
+fi
+
 # 5. ChildWatch FastAPI /health check
 HEALTH_JSON="$(curl -fsS --max-time 5 http://127.0.0.1:8000/health 2>/dev/null || true)"
 if [[ -n "${HEALTH_JSON}" ]]; then
   ok "FastAPI /health responded on :8000"
   echo "       ${HEALTH_JSON}"
-  if python3 "$(dirname "$0")/gate.py" <<< "$HEALTH_JSON"; then
+  if python3 "$(dirname "$0")/gate.py" "$APP_DIR/models/trt/fp16.json" <<< "$HEALTH_JSON"; then
     ok "Verified all components"
   else
     fail "Runtime evidence incomplete"

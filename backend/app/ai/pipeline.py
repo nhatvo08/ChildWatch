@@ -441,7 +441,23 @@ class _ModelBackend:
             "yellow_threshold": 0.50,
             "red_threshold": 0.72,
         }
-        self._load_available_models()
+        self.native = {}
+        if os.getenv("CHILDWATCH_TRT_REQUIRED") == "1":
+            from .trt_runtime import load
+
+            if tuple(config.pipeline.input_size) != (672, 384):
+                raise ValueError("Jetson requires 672x384 pose input")
+            folder = paths.models_onnx_dir
+            self.native = load(folder, paths.models_trt_dir)
+            self._fusion_cfg.update(json.loads((folder / "fusion_config.json").read_text(encoding="utf-8")))
+            self._pose_ort = self.native["pose_672x384"]
+            self._dyad_ort = self.native["dyadgcn_lite"]
+            self._vmae_ort = self.native["videomae_v2_small"]
+            self._ort_provider_names = []
+            self.mode = self.active_model_id = "dual_stream_onnx"
+            self.model_version = "safecam-a-1.0.0-trt"
+        else:
+            self._load_available_models()
 
     def _load_available_models(self) -> None:
         has_ort_cuda = False
@@ -511,8 +527,7 @@ class _ModelBackend:
                 pass
 
         # Load Pose model:
-        # 1) On Jetson / CUDA ONNXRuntime (or when ultralytics is absent): pure ONNXRuntime pose_672x384.onnx
-        #    (zero PyTorch/Ultralytics dependency, saves >2.5 GB RAM on Jetson 8GB).
+        # 1) Outside the native Jetson service, prefer ONNXRuntime when CUDA is available.
         # 2) On Dev GPU with PyTorch CUDA + CPU-only ONNXRuntime: local .pt on CUDA for 40+ FPS.
         pose_onnx = resolve_safe_path(self.config.pipeline.pose_onnx, self.paths.repo_root)
         pose_pt = self.paths.repo_root / "models" / "yolo26s-pose.pt"
@@ -826,7 +841,9 @@ class CameraPipelineWorker:
         self.notifier = notifier
 
         yunet_path = resolve_safe_path(config.privacy.yunet_onnx, paths.repo_root)
+        self.backend = _ModelBackend(config, paths)
         self.privacy_blur = DoubleFaceBlur(
+            native_yunet=self.backend.native.get("yunet_mit"),
             yunet_onnx_path=yunet_path if yunet_path.is_file() else None,
             conf_threshold=config.privacy.yunet_conf_min,
             pose_head_expand_ratio=config.privacy.pose_head_expand_ratio,
@@ -838,7 +855,6 @@ class CameraPipelineWorker:
             top_k_pairs=config.pipeline.top_k_pairs,
             exclude_polygons=zone_mask.exclude_polygons,
         )
-        self.backend = _ModelBackend(config, paths)
         self.co_walking_veto = CoWalkingVeto(
             enabled=config.pipeline.co_walking_veto.enabled,
             post_observe_sec=config.pipeline.co_walking_veto.post_observe_sec,
@@ -1030,6 +1046,8 @@ class CameraPipelineWorker:
         return {"stream_running": False, "stopped_at_utc": utc_now_iso()}
 
     def activate_model(self, model_id: str) -> tuple[bool, str]:
+        if self.backend.native:
+            return False, "Bộ bốn mô hình Jetson chỉ được thay khi bảo trì và khởi động lại."
         if self._running or (self._thread and self._thread.is_alive()):
             return False, "Dừng camera trước khi đổi cấu hình."
         candidate = _ModelBackend(self.config, self.paths)
