@@ -34,6 +34,7 @@ for p in (REPO_ROOT, SCRIPT_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from backend.app.ai.pipeline import _supports_fast_torch_fp16  # noqa: E402
 from models_arch import COCO17_FLIP_PAIRS, DyadGCNLite, count_parameters  # noqa: E402
 
 DATASETS_DIR = REPO_ROOT / "datasets"
@@ -58,16 +59,80 @@ def _select_device_and_amp(device_arg: str) -> tuple[torch.device, torch.dtype |
     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
     if major >= 8 and vram_gb >= 20.0:
         return dev, torch.bfloat16, False
+    if not _supports_fast_torch_fp16():
+        return dev, None, False
     return dev, torch.float16, True
 
 
+def _checkpoint_selection_key(
+    val_metrics: dict[str, Any],
+    *,
+    max_fpr: float = 0.35,
+) -> tuple[float, int, float, float]:
+    """Rank checkpoints primarily by val_roc_auc, breaking ties by FPR <= max_fpr, lower FPR, and F1."""
+    roc_auc = float(val_metrics.get("roc_auc", 0.0))
+    fpr = float(val_metrics.get("fpr", 1.0))
+    f1 = float(val_metrics.get("f1", 0.0))
+    return (roc_auc, 1 if fpr <= max_fpr else 0, -fpr, f1)
+
+
+def is_better_val_checkpoint(
+    val_metrics: dict[str, Any],
+    best_val: dict[str, Any] | None,
+    *,
+    max_fpr: float = 0.35,
+) -> bool:
+    """Return True if val_metrics strictly improves on best_val under val_roc_auc selection."""
+    if not best_val:
+        return True
+    return _checkpoint_selection_key(val_metrics, max_fpr=max_fpr) > _checkpoint_selection_key(
+        best_val, max_fpr=max_fpr
+    )
+
+
 class PoseCacheDataset(Dataset[tuple[torch.Tensor, int]]):
-    def __init__(self, records: list[dict[str, Any]], augment: bool = False) -> None:
+    def __init__(
+        self,
+        records: list[dict[str, Any]],
+        augment: bool = False,
+        *,
+        cache_dir: Path | None = None,
+        require_pair: bool = True,
+    ) -> None:
+        base_dir = cache_dir if cache_dir is not None else POSE_CACHE_DIR
         self.items: list[tuple[Path, int]] = []
+        self.filter_stats: dict[str, int] = {
+            "total_records": len(records),
+            "kept": 0,
+            "dropped_missing_npz": 0,
+            "dropped_no_pair": 0,
+            "dropped_all_zero": 0,
+            "dropped_corrupt": 0,
+        }
         for rec in records:
-            npz_path = POSE_CACHE_DIR / f"{rec['clip_id']}.npz"
-            if npz_path.is_file():
-                self.items.append((npz_path, int(rec["label"])))
+            npz_path = base_dir / f"{rec['clip_id']}.npz"
+            if not npz_path.is_file():
+                self.filter_stats["dropped_missing_npz"] += 1
+                continue
+            try:
+                with np.load(npz_path) as data:
+                    has_pair = bool(data["has_pair"]) if "has_pair" in data.files else False
+                    if require_pair and not has_pair:
+                        self.filter_stats["dropped_no_pair"] += 1
+                        continue
+                    tensor = data["tensor"]
+                    if (
+                        tensor.size == 0
+                        or not np.isfinite(tensor).all()
+                        or float(np.max(np.abs(tensor))) <= 1e-6
+                    ):
+                        self.filter_stats["dropped_all_zero"] += 1
+                        continue
+            except Exception:
+                self.filter_stats["dropped_corrupt"] += 1
+                continue
+            self.items.append((npz_path, int(rec["label"])))
+            self.filter_stats["kept"] += 1
         self.augment = augment
 
     def __len__(self) -> int:
@@ -207,7 +272,11 @@ def main(argv: list[str] | None = None) -> int:
 
     model = DyadGCNLite(in_channels=3, num_classes=2, dropout=0.25).to(device)
     param_count = count_parameters(model)
-    print(f"[TRAIN 2A] DyadGCN-Lite | params={param_count:,} | train={len(train_ds)} val={len(val_ds)} | device={device} amp={amp_dtype}")
+    print(
+        f"[TRAIN 2A] DyadGCN-Lite | params={param_count:,} | train={len(train_ds)} val={len(val_ds)} "
+        f"| device={device} amp={amp_dtype}"
+    )
+    print(f"[TRAIN 2A] Filter stats | train={train_ds.filter_stats} | val={val_ds.filter_stats}")
 
     pos_cnt = sum(lbl for _, lbl in train_ds.items)
     neg_cnt = len(train_ds) - pos_cnt
@@ -225,7 +294,6 @@ def main(argv: list[str] | None = None) -> int:
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     best_path = CKPT_DIR / "dyadgcn_lite_best.pt"
 
-    best_f1 = -1.0
     best_val: dict[str, Any] = {}
     history: list[dict[str, Any]] = []
     t0 = time.monotonic()
@@ -269,12 +337,12 @@ def main(argv: list[str] | None = None) -> int:
             "val_precision": val_metrics["precision"],
             "val_recall": val_metrics["recall"],
             "val_fpr": val_metrics["fpr"],
+            "val_roc_auc": val_metrics["roc_auc"],
         }
         history.append(row)
         print(f"EPOCH_METRIC {json.dumps(row)}")
 
-        if val_metrics["f1"] > best_f1:
-            best_f1 = val_metrics["f1"]
+        if is_better_val_checkpoint(val_metrics, best_val):
             best_val = {**val_metrics, "epoch": epoch, "train_loss": train_loss}
             torch.save(
                 {
@@ -291,10 +359,15 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "model": "DyadGCN-Lite",
         "params": param_count,
+        "selection_metric": "val_roc_auc",
         "finished_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "elapsed_sec": round(time.monotonic() - t0, 2),
         "train_samples": len(train_ds),
         "val_samples": len(val_ds),
+        "filter_stats": {
+            "train": train_ds.filter_stats,
+            "val": val_ds.filter_stats,
+        },
         "best_val": best_val,
         "history": history,
     }

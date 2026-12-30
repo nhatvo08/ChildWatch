@@ -146,7 +146,13 @@ def fuse_probs(
     return _sigmoid(fused_logit)
 
 
-def fit_fusion_on_val(val_data: dict[str, np.ndarray]) -> dict[str, Any]:
+def fit_fusion_on_val(
+    val_data: dict[str, np.ndarray],
+    val_records: list[dict[str, Any]] | None = None,
+    *,
+    yellow_fpr_budget: float = 0.08,
+    red_fpr_budget: float = 0.04,
+) -> dict[str, Any]:
     """Optimize Occlusion-Gated Fusion parameters & operating thresholds strictly on Val."""
     y = val_data["labels"].astype(np.float64)
     l2a = val_data["logits_2a"].astype(np.float64)
@@ -175,19 +181,65 @@ def fit_fusion_on_val(val_data: dict[str, np.ndarray]) -> dict[str, Any]:
     val_probs = fuse_probs(l2a, l2b, occ, beta, slope, temperature)
 
     # Grid search thresholds on Val ONLY
+    grid = np.linspace(0.20, 0.92, 73)
     best_f1 = -1.0
     best_f1_thresh = 0.50
     low_fpr_best_rec = -1.0
     low_fpr_thresh = 0.75
+    grid_metrics: list[tuple[float, dict[str, Any]]] = []
 
-    for thr in np.linspace(0.20, 0.92, 73):
-        m = _compute_metrics(val_data["labels"], val_probs, float(thr))
+    for thr_val in grid:
+        thr = float(thr_val)
+        m = _compute_metrics(val_data["labels"], val_probs, thr)
+        grid_metrics.append((thr, m))
         if m["f1"] > best_f1:
             best_f1 = m["f1"]
-            best_f1_thresh = float(thr)
-        if m["fpr"] <= 0.04 and m["recall"] > low_fpr_best_rec:
+            best_f1_thresh = thr
+        if m["fpr"] <= red_fpr_budget and m["recall"] > low_fpr_best_rec:
             low_fpr_best_rec = m["recall"]
-            low_fpr_thresh = float(thr)
+            low_fpr_thresh = thr
+
+    red_threshold = round(max(best_f1_thresh, low_fpr_thresh), 4)
+
+    # Calibrate yellow_threshold directly on Val using target FPR budget (smallest thr with fpr <= yellow_fpr_budget),
+    # always guaranteeing yellow_threshold < red_threshold.
+    yellow_candidates = [thr for thr, m in grid_metrics if m["fpr"] <= yellow_fpr_budget]
+    if yellow_candidates:
+        yellow_raw = yellow_candidates[0]
+    else:
+        # Fallback when no grid threshold reaches the FPR budget: choose lowest-FPR candidate strictly below red.
+        below_red = [(thr, m) for thr, m in grid_metrics if thr < red_threshold - 1e-6]
+        if below_red:
+            yellow_raw = min(below_red, key=lambda item: (item[1]["fpr"], -item[1]["recall"], item[0]))[0]
+        else:
+            yellow_raw = max(0.05, red_threshold - 0.02)
+
+    if yellow_raw >= red_threshold - 1e-6:
+        yellow_threshold = round(max(0.05, red_threshold - 0.02), 4)
+    else:
+        yellow_threshold = round(float(yellow_raw), 4)
+    if yellow_threshold >= red_threshold:
+        yellow_threshold = round(max(0.01, red_threshold - 0.01), 4)
+
+    val_yellow_metrics = _compute_metrics(val_data["labels"], val_probs, yellow_threshold)
+    val_red_metrics = _compute_metrics(val_data["labels"], val_probs, red_threshold)
+
+    airtlab_neg_samples = 0
+    airtlab_fpr_yellow: float | None = None
+    airtlab_fpr_red: float | None = None
+    if val_records is not None and len(val_records) == len(val_probs):
+        airtlab_neg_mask = np.array(
+            [
+                (r.get("dataset_id") == "airtlab" and int(r.get("label", -1)) == 0)
+                for r in val_records
+            ],
+            dtype=bool,
+        )
+        airtlab_neg_samples = int(np.sum(airtlab_neg_mask))
+        if airtlab_neg_samples > 0:
+            airtlab_probs = val_probs[airtlab_neg_mask]
+            airtlab_fpr_yellow = round(float(np.mean(airtlab_probs >= yellow_threshold)), 4)
+            airtlab_fpr_red = round(float(np.mean(airtlab_probs >= red_threshold)), 4)
 
     return {
         "schema_version": "2.0",
@@ -198,8 +250,14 @@ def fit_fusion_on_val(val_data: dict[str, np.ndarray]) -> dict[str, Any]:
         "temperature": round(temperature, 4),
         "best_f1_threshold": round(best_f1_thresh, 4),
         "low_fpr_threshold": round(low_fpr_thresh, 4),
-        "yellow_threshold": round(max(0.35, best_f1_thresh - 0.12), 4),
-        "red_threshold": round(max(best_f1_thresh, low_fpr_thresh), 4),
+        "yellow_threshold": yellow_threshold,
+        "red_threshold": red_threshold,
+        "yellow_fpr_budget": round(float(yellow_fpr_budget), 4),
+        "val_yellow_fpr": round(float(val_yellow_metrics["fpr"]), 4),
+        "val_red_fpr": round(float(val_red_metrics["fpr"]), 4),
+        "val_airtlab_hard_neg_samples": airtlab_neg_samples,
+        "val_airtlab_hard_neg_fpr_yellow": airtlab_fpr_yellow,
+        "val_airtlab_hard_neg_fpr_red": airtlab_fpr_red,
         "fitted_on": "val",
     }
 
@@ -263,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     print(f"[FUSION] Inferring Val ({len(val_recs)} clips)...")
     val_data = infer_split(val_recs, model_2a, model_2b, device, batch_size=args.batch_size)
-    fusion_cfg = fit_fusion_on_val(val_data)
+    fusion_cfg = fit_fusion_on_val(val_data, val_records=val_recs)
 
     ONNX_DIR.mkdir(parents=True, exist_ok=True)
     fusion_path = ONNX_DIR / "fusion_config.json"

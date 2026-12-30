@@ -113,6 +113,12 @@ sudo -u "${SERVICE_USER}" bash "${APP_DIR}/deploy/jetson/02_build_trt_engines.sh
 )
 
 echo "=== [8/8] Installing systemd units (ntfy + mediamtx + safecam) ==="
+mkdir -p /etc/systemd/journald.conf.d
+cat <<'EOF' > /etc/systemd/journald.conf.d/99-childwatch.conf
+[Journal]
+SystemMaxUse=200M
+EOF
+systemctl restart systemd-journald || true
 install -m 0644 "${APP_DIR}/deploy/jetson/systemd/ntfy.service" /etc/systemd/system/ntfy.service
 install -m 0644 "${APP_DIR}/deploy/jetson/systemd/mediamtx.service" /etc/systemd/system/mediamtx.service
 install -m 0644 "${APP_DIR}/deploy/jetson/systemd/safecam.service" /etc/systemd/system/safecam.service

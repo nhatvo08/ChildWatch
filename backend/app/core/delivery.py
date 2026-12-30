@@ -1,13 +1,12 @@
 """Durable one-camera queue. School messages are text-only and never follow redirects."""
 
 import asyncio
-import ipaddress
 import logging
 import os
 import time
 import urllib.request
 from datetime import datetime
-from urllib.parse import urlsplit
+from backend.app.core.lan import destination, lan_url, resolve_recipient, topic_url
 
 from backend.app.core.db import VN, enqueue, is_open
 from backend.app.core.models import EventRecord
@@ -19,26 +18,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def lan_url(url):
-    try:
-        u = urlsplit(url)
-        addr = ipaddress.ip_address(u.hostname or "")
-        return (
-            u.scheme == "https"
-            and not u.username
-            and any(
-                addr in ipaddress.ip_network(net)
-                for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
-            )
-        )
-    except ValueError:
-        return False
-
-
 def deliver(recipient, message, eid):
-    topic = {"desk": "URL", "board": "BOARD_URL", "tech": "TECH_URL"}.get(recipient, "USER_" + recipient[5:])
-    url = os.getenv("CHILDWATCH_NTFY_" + topic, "")
-    if not lan_url(url):
+    url = topic_url(recipient)
+    if not url:
         return False
     headers = {"Content-Type": "text/plain; charset=utf-8", "Priority": "default" if not eid else "high"}
     token = os.getenv("CHILDWATCH_NTFY_TOKEN")
@@ -68,7 +50,7 @@ def schedule(db, now, quiet=False):
             (now - 60,),
         ).fetchall():
             e = EventRecord.model_validate_json(row[1])
-            if e.is_demo or e.event_kind == "tamper" or e.shadow_mode or not is_open(e):
+            if e.origin != "camera" or e.is_demo or e.event_kind == "tamper" or e.shadow_mode or not is_open(e):
                 continue
             age = now - row[0]
             if (
@@ -77,16 +59,30 @@ def schedule(db, now, quiet=False):
                 and not e.review.escalated
                 and age >= e.review.ack_deadline_sec
             ):
-                enqueue(c, e.event_id, "remind", now, "main")
-                enqueue(c, e.event_id, "escalate", now, "backup")
-                e.review.escalated = True
-                c.execute(
-                    "UPDATE events SET payload_json=? WHERE event_id=?", (e.model_dump_json(), e.event_id)
-                )
-                c.execute(
-                    "INSERT INTO history VALUES(?,?,?,?,?)",
-                    (e.event_id, iso(now), "system", "escalated", "Chuyển dự phòng"),
-                )
+                if not c.execute(
+                    "SELECT 1 FROM outbox WHERE event_id=? AND task='remind'", (e.event_id,)
+                ).fetchone():
+                    enqueue(c, e.event_id, "remind", now, "main")
+                    enqueue(c, e.event_id, "escalate", now, "backup")
+                    routes = {
+                        task: resolve_recipient(c, recipient)
+                        for task, recipient in c.execute(
+                            "SELECT task,recipient FROM outbox WHERE event_id=? AND task IN ('remind','escalate')",
+                            (e.event_id,),
+                        )
+                    }
+                    distinct = destination(routes["remind"]) != destination(routes["escalate"])
+                    if not distinct:
+                        c.execute("DELETE FROM outbox WHERE event_id=? AND task='escalate'", (e.event_id,))
+                    else:
+                        e.review.escalated = True
+                        c.execute("UPDATE events SET payload_json=? WHERE event_id=?",
+                                  (e.model_dump_json(), e.event_id))
+                    c.execute(
+                        "INSERT INTO history VALUES(?,?,?,?,?)",
+                        (e.event_id, iso(now), "system", "escalated" if distinct else "reminder",
+                         "Đã xếp hàng chuyển dự phòng" if distinct else "Nhắc một lần vì trùng kênh nhận"),
+                    )
             if age >= 86400:
                 enqueue(c, e.event_id, "review", now, "backup")
         if local.hour >= 17:
@@ -98,6 +94,7 @@ def flush(db, now, send=deliver):
         jobs = c.execute(
             "SELECT * FROM outbox WHERE status='waiting' AND due<=? ORDER BY created,rowid LIMIT 20", (now,)
         ).fetchall()
+    sent_alerts = set()
     for job in jobs:
         eid, task, user = job["event_id"], job["task"], job["recipient"]
         with db.tx() as c:
@@ -105,14 +102,26 @@ def flush(db, now, send=deliver):
                 "SELECT 1 FROM outbox WHERE event_id=? AND task=? AND status='waiting'", (eid, task)
             ).fetchone():
                 continue
-            if (
-                user.startswith("user:")
-                and not c.execute(
-                    "SELECT 1 FROM accounts WHERE username=? AND enabled AND camera_access AND role='operator'",
-                    (user[5:],),
-                ).fetchone()
-            ):
-                user = "desk"
+            requested = user
+            user = resolve_recipient(c, requested)
+            if requested != user and not job["tries"]:
+                c.execute("INSERT INTO history VALUES(?,?,?,?,?)",
+                          (eid, iso(now), "system", "fallback", "Kênh cá nhân chưa khả dụng, chuyển bàn trực"))
+            # Recheck after account revocation or a service restart with changed routes.
+            if task in ("remind", "escalate"):
+                earlier = c.execute(
+                    "SELECT task,recipient,status FROM outbox WHERE event_id=? AND task IN ('alert','remind')",
+                    (eid,),
+                ).fetchall()
+                duplicate = any(
+                    destination(resolve_recipient(c, name) if status == "waiting" else name) == destination(user)
+                    for prev, name, status in earlier
+                    if (prev == "remind" and task == "escalate" and status != "cancelled")
+                    or (prev == "alert" and status == "waiting")
+                )
+                if duplicate or (eid, destination(user)) in sent_alerts:
+                    c.execute("UPDATE outbox SET status='cancelled' WHERE event_id=? AND task=?", (eid, task))
+                    continue
         if task == "digest":
             day = datetime.fromisoformat(eid[4:]).date()
             r = totals(db, 1, day)[0]
@@ -139,10 +148,12 @@ def flush(db, now, send=deliver):
         if job["tries"]:
             msg = "Gửi bù · " + msg
         ok = send(user, msg, eid if task != "digest" else "")
+        if ok and task == "alert":
+            sent_alerts.add((eid, destination(user)))
         with db.tx() as c:
             c.execute(
-                """UPDATE outbox SET status=?,tries=tries+1,due=? WHERE event_id=? AND task=? AND status='waiting'""",
-                ("sent" if ok else "waiting", now + min(300, 5 * 2 ** min(job["tries"], 6)), eid, task),
+                """UPDATE outbox SET status=?,tries=tries+1,due=?,recipient=? WHERE event_id=? AND task=? AND status='waiting'""",
+                ("sent" if ok else "waiting", now + min(300, 5 * 2 ** min(job["tries"], 6)), user if ok else requested, eid, task),
             )
             if ok or job["tries"] == 0:
                 c.execute(
@@ -152,7 +163,7 @@ def flush(db, now, send=deliver):
                         iso(now),
                         "system",
                         "delivered" if ok else "retry",
-                        ("Đã chuyển" if ok else "Chưa giao được") + " · " + user + " · " + task,
+                        ("Máy chủ đã nhận tin" if ok else "Chưa giao được") + " · " + user + " · " + task,
                     ),
                 )
 

@@ -122,6 +122,7 @@ def initialize(app):
         )
         app.worker.dyad_tracker = tracker(app.config, app.geometry)
         app.worker.restricted = app.geometry.restricted
+        app.worker._rebuild_motion_masks()
         app.config.device.shadow_mode = get(c, "quiet", app.config.device.shadow_mode)
         if os.getenv("CHILDWATCH_SCHOOL_MODE") == "1" and not get(c, "approved_live"):
             app.config.device.shadow_mode = True
@@ -207,7 +208,10 @@ def snapshot(request: Request):
     worker = request.app.state.worker
     if not worker._running or not worker.last_frame_utc or not worker._tamper_ok:
         raise HTTPException(409, "Chưa có ảnh camera.")
-    return Response(worker.get_latest_jpeg(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    jpg = worker.get_latest_blurred_jpeg()
+    if not jpg:
+        raise HTTPException(409, "Chưa có ảnh camera.")
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/geometry")
@@ -245,6 +249,7 @@ def save_geometry(request, revision, data):
         app.geometry = data
         app.worker.restricted = data.restricted
         app.worker.dyad_tracker = new
+        app.worker._rebuild_motion_masks()
     return payload
 
 
@@ -268,6 +273,7 @@ def policy(request: Request, data: Policy):
             app.worker.restricted = []
             c.execute("DELETE FROM settings WHERE key IN ('geometry_previous','geometry_meta')")
             app.worker.dyad_tracker = tracker(app.config, app.geometry)
+            app.worker._rebuild_motion_masks()
             put(c, "geometry", app.geometry.model_dump())
             put(c, "approved_live", False)
             if os.getenv("CHILDWATCH_SCHOOL_MODE") == "1":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import threading
 from contextlib import suppress
 from pydantic import BaseModel, Field, SecretStr
 from backend.app.core.access import Login
@@ -23,6 +24,8 @@ from backend.app.core.config import RuntimePaths
 from backend.app.core.models import (
     SampleClipInfo,
     SampleListResponse,
+    StreamPrivacyRequest,
+    StreamPrivacyResponse,
     StreamStartRequest,
     StreamStartResponse,
     StreamStopResponse,
@@ -50,15 +53,60 @@ def _infer_sample_category(filename: str) -> str:
     return "sample"
 
 
+def _env_limit(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def _get_upload_semaphore(request: Request) -> asyncio.Semaphore:
+    sem = getattr(request.app.state, "_upload_semaphore", None)
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        request.app.state._upload_semaphore = sem
+    return sem
+
+
+def _ws_live_try_enter(app_state: object, limit: int) -> bool:
+    lock = getattr(app_state, "_ws_live_lock", None)
+    if lock is None:
+        lock = threading.Lock()
+        setattr(app_state, "_ws_live_lock", lock)
+    with lock:
+        current = int(getattr(app_state, "_ws_live_clients", 0))
+        if current >= limit:
+            return False
+        setattr(app_state, "_ws_live_clients", current + 1)
+        return True
+
+
+def _ws_live_leave(app_state: object) -> None:
+    lock = getattr(app_state, "_ws_live_lock", None)
+    if lock is None:
+        return
+    with lock:
+        current = int(getattr(app_state, "_ws_live_clients", 0))
+        setattr(app_state, "_ws_live_clients", max(0, current - 1))
+
+
 @router.post("/api/v1/stream/start", response_model=StreamStartResponse)
-async def start_stream(payload: StreamStartRequest, request: Request) -> StreamStartResponse:
+def start_stream(payload: StreamStartRequest, request: Request) -> StreamStartResponse:
     worker = _get_worker(request)
+    user = getattr(request.state, "user", None) or {}
+    is_admin = user.get("role") == "admin"
+    if not payload.anonymize_faces and not is_admin:
+        raise HTTPException(403, "Chỉ quản trị viên mới được tắt che mặt xem trực tiếp.")
     if os.getenv("CHILDWATCH_SCHOOL_MODE") == "1" and (
         payload.source_type != "rtsp"
         or payload.source_uri != os.getenv("CHILDWATCH_AUTOSTART_SOURCE_URI", worker.config.camera.rtsp_local)
         or not payload.fall_channel_enabled
+        or (not payload.anonymize_faces and not is_admin)
     ):
-        raise HTTPException(403, "Chỉ mở nguồn đã đăng ký và luôn bật kênh té ngã.")
+        raise HTTPException(403, "Chỉ mở nguồn đã đăng ký, luôn bật kênh té ngã và đúng quyền che mặt.")
     try:
         res = worker.start(
             source_type=payload.source_type,
@@ -68,11 +116,34 @@ async def start_stream(payload: StreamStartRequest, request: Request) -> StreamS
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not payload.anonymize_faces:
+        actor = user.get("username") or "admin"
+        request.app.state.access.log(actor, "stream_privacy", worker.config.camera.id, "anonymize=False")
     return StreamStartResponse(**res)
 
 
+@router.post("/api/v1/stream/privacy", response_model=StreamPrivacyResponse)
+def update_stream_privacy(payload: StreamPrivacyRequest, request: Request) -> StreamPrivacyResponse:
+    user = getattr(request.state, "user", None) or {}
+    if user.get("role") != "admin" or not user.get("camera_access"):
+        raise HTTPException(403, "Chỉ quản trị viên có quyền camera mới được thay đổi chế độ hiển thị trực tiếp.")
+    worker = _get_worker(request)
+    res = worker.set_live_display_options(
+        anonymize_faces=payload.anonymize_faces,
+        show_overlay=payload.show_overlay,
+    )
+    actor = user.get("username") or "admin"
+    request.app.state.access.log(
+        actor,
+        "stream_privacy",
+        worker.config.camera.id,
+        f"anonymize={res['anonymize_faces']},overlay={res['show_overlay']}",
+    )
+    return StreamPrivacyResponse(**res)
+
+
 @router.post("/api/v1/stream/stop", response_model=StreamStopResponse)
-async def stop_stream(request: Request) -> StreamStopResponse:
+def stop_stream(request: Request) -> StreamStopResponse:
     worker = _get_worker(request)
     res = worker.stop()
     return StreamStopResponse(**res)
@@ -81,23 +152,41 @@ async def stop_stream(request: Request) -> StreamStopResponse:
 @router.get("/api/v1/stream/mjpeg")
 async def stream_mjpeg(request: Request, max_frames: int | None = None) -> StreamingResponse:
     worker = _get_worker(request)
+    max_clients = _env_limit("CHILDWATCH_MAX_MJPEG_CLIENTS", 4)
+    if not worker.try_register_mjpeg_client(max_clients):
+        raise HTTPException(
+            status_code=429,
+            detail="Đã đạt giới hạn số người xem trực tiếp đồng thời. Vui lòng đóng bớt thẻ đang mở.",
+        )
+    keepalive_sec = 1.8
 
     async def frame_generator() -> AsyncGenerator[bytes, None]:
         sent = 0
-        while True:
-            if await request.is_disconnected():
-                break
-            if not request.app.state.access.can_stream(request):
-                return
-            jpg = worker.get_latest_jpeg()
-            if jpg:
-                yield (
-                    b"--frame\r\nContent-Type: image/jpeg\r\nCache-Control: no-store\r\n\r\n" + jpg + b"\r\n"
-                )
-                sent += 1
-                if max_frames is not None and sent >= max_frames:
+        last_sent_seq = -1
+        last_send_mono = 0.0
+        try:
+            while True:
+                if await request.is_disconnected():
                     break
-            await asyncio.sleep(1.0 / 12.0)
+                if not request.app.state.access.can_stream(request):
+                    return
+                if not worker._latest_jpeg_valid:
+                    jpg, seq = await asyncio.to_thread(worker.get_latest_jpeg_with_seq)
+                else:
+                    jpg, seq = worker.get_latest_jpeg_with_seq()
+                now_mono = time.monotonic()
+                if jpg and (seq != last_sent_seq or (now_mono - last_send_mono) >= keepalive_sec):
+                    yield (
+                        b"--frame\r\nContent-Type: image/jpeg\r\nCache-Control: no-store\r\n\r\n" + jpg + b"\r\n"
+                    )
+                    last_sent_seq = seq
+                    last_send_mono = now_mono
+                    sent += 1
+                    if max_frames is not None and sent >= max_frames:
+                        break
+                await asyncio.sleep(1.0 / 12.0)
+        finally:
+            worker.unregister_mjpeg_client()
 
     return StreamingResponse(
         frame_generator(),
@@ -108,6 +197,59 @@ async def stream_mjpeg(request: Request, max_frames: int | None = None) -> Strea
 
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
+MAX_UPLOADS_DIR_BYTES = 500 * 1024 * 1024  # 500 MB
+
+
+def _enforce_uploads_quota(
+    uploads_dir: Path,
+    max_bytes: int = MAX_UPLOADS_DIR_BYTES,
+    reserve_bytes: int = 0,
+    keep_path: Path | None = None,
+) -> int:
+    """Delete oldest uploaded demo videos (FIFO) so uploads_dir stays within `max_bytes`."""
+    if not uploads_dir.is_dir():
+        return 0
+    entries: list[tuple[Path, float, int]] = []
+    for p in uploads_dir.iterdir():
+        if not p.is_file():
+            continue
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        entries.append((p, st.st_mtime, st.st_size))
+    entries.sort(key=lambda item: item[1])
+    total = sum(sz for _, _, sz in entries)
+    target_limit = max(0, int(max_bytes) - max(0, int(reserve_bytes)))
+    deleted = 0
+    for p, _mtime, sz in entries:
+        if total <= target_limit:
+            break
+        if keep_path is not None and p.resolve() == keep_path.resolve():
+            continue
+        try:
+            p.unlink()
+            total -= sz
+            deleted += 1
+        except OSError:
+            continue
+    return deleted
+
+
+def _prepare_upload_dir(uploads_dir: Path) -> None:
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    _enforce_uploads_quota(uploads_dir, max_bytes=MAX_UPLOADS_DIR_BYTES)
+
+
+def _probe_video_readable(target: Path) -> bool:
+    cap = cv2.VideoCapture(str(target))
+    try:
+        if not cap.isOpened():
+            return False
+        ok_read, first_fr = cap.read()
+        return bool(ok_read and first_fr is not None)
+    finally:
+        cap.release()
 
 
 @router.post("/api/v1/stream/upload", response_model=SampleClipInfo)
@@ -119,24 +261,36 @@ async def upload_sample_video(
     orig_name = (file.filename or "video.mp4").strip()
     suffix = Path(orig_name).suffix.lower()
     if suffix not in VIDEO_SUFFIXES:
+        await file.close()
         raise HTTPException(
             status_code=400,
             detail="Định dạng video không được hỗ trợ. Vui lòng chọn .mp4, .avi, .mkv, .mov hoặc .webm.",
         )
 
-    paths = _get_paths(request)
-    uploads_dir = (paths.demo_clips_dir / "uploads").resolve()
-    uploads_dir.mkdir(parents=True, exist_ok=True)
-
-    stem_clean = SAFE_FILENAME_RE.sub("_", Path(orig_name).stem).strip("._-")[:48] or "video"
-    ts = int(time.time())
-    target = (uploads_dir / f"upload_{ts}_{stem_clean}{suffix}").resolve()
-    if not target.is_relative_to(uploads_dir):
-        raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
-
-    total_bytes = 0
+    upload_sem = _get_upload_semaphore(request)
+    if upload_sem.locked():
+        await file.close()
+        raise HTTPException(
+            status_code=409,
+            detail="Đang có video khác được tải lên, vui lòng chờ hoàn tất.",
+        )
+    await upload_sem.acquire()
+    target: Path | None = None
     try:
-        with target.open("wb") as out_fh:
+        paths = _get_paths(request)
+        uploads_dir = (paths.demo_clips_dir / "uploads").resolve()
+        await asyncio.to_thread(_prepare_upload_dir, uploads_dir)
+
+        stem_clean = SAFE_FILENAME_RE.sub("_", Path(orig_name).stem).strip("._-")[:48] or "video"
+        ts = int(time.time())
+        target = (uploads_dir / f"upload_{ts}_{stem_clean}{suffix}").resolve()
+        if not target.is_relative_to(uploads_dir):
+            raise HTTPException(status_code=400, detail="Tên tệp không hợp lệ.")
+
+        total_bytes = 0
+        out_fh = await asyncio.to_thread(target.open, "wb")
+        write_ok = False
+        try:
             while True:
                 chunk = await file.read(1024 * 1024)
                 if not chunk:
@@ -144,37 +298,46 @@ async def upload_sample_video(
                 total_bytes += len(chunk)
                 if total_bytes > MAX_UPLOAD_BYTES:
                     raise HTTPException(status_code=413, detail="Tệp video vượt quá giới hạn 200 MB.")
-                out_fh.write(chunk)
+                await asyncio.to_thread(out_fh.write, chunk)
+            write_ok = True
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Không thể lưu tệp video tải lên.") from exc
+        finally:
+            out_fh.close()
+            if not write_ok:
+                target.unlink(missing_ok=True)
+
+        # Verify video is readable by OpenCV off the event loop before accepting
+        readable = await asyncio.to_thread(_probe_video_readable, target)
+        if not readable:
+            target.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="Tệp tải lên không phải video hợp lệ hoặc bị hỏng.")
+
+        await asyncio.to_thread(_enforce_uploads_quota, uploads_dir, MAX_UPLOADS_DIR_BYTES, 0, target)
+
+        rel = str(target.relative_to(paths.repo_root)).replace("\\", "/")
+        return SampleClipInfo(
+            id=target.stem,
+            name=orig_name,
+            category="upload",
+            path=rel,
+            size_bytes=total_bytes,
+        )
     except HTTPException:
-        target.unlink(missing_ok=True)
         raise
     except Exception as exc:
-        target.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail="Không thể lưu tệp video tải lên.") from exc
+        if target is not None:
+            target.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Không thể xử lý tệp video tải lên.") from exc
     finally:
         await file.close()
-
-    # Verify video is readable by OpenCV before accepting
-    cap = cv2.VideoCapture(str(target))
-    ok_open = cap.isOpened()
-    ok_read, first_fr = cap.read() if ok_open else (False, None)
-    cap.release()
-    if not ok_open or not ok_read or first_fr is None:
-        target.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail="Tệp tải lên không phải video hợp lệ hoặc bị hỏng.")
-
-    rel = str(target.relative_to(paths.repo_root)).replace("\\", "/")
-    return SampleClipInfo(
-        id=target.stem,
-        name=orig_name,
-        category="upload",
-        path=rel,
-        size_bytes=total_bytes,
-    )
+        upload_sem.release()
 
 
 @router.get("/api/v1/stream/samples", response_model=SampleListResponse)
-async def list_samples(request: Request) -> SampleListResponse:
+def list_samples(request: Request) -> SampleListResponse:
     paths = _get_paths(request)
     samples: list[SampleClipInfo] = []
     seen_paths: set[str] = set()
@@ -257,6 +420,12 @@ def internal_socket(ws):
 
 
 PRIVATE_SECONDS = 300
+PRIVATE_STALE_SEC = 3.8
+
+
+def _encode_private_jpeg(frame) -> bytes | None:
+    ok, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+    return jpeg.tobytes() if ok else None
 
 
 @router.websocket("/ws/private")
@@ -267,13 +436,14 @@ async def private_live(ws: WebSocket):
     camera = worker.config.camera.id
     if (not internal_socket(ws) or access.mode != "accounts" or not user
             or user["role"] != "admin" or not user["camera_access"] or not user["clear_live"]):
-        access.log(actor, "private_denied", camera, "permission")
+        await asyncio.to_thread(access.log, actor, "private_denied", camera, "permission")
         await ws.close(code=4403)
         return
     await ws.accept()
     key = object()
     code, reason = 4401, "auth"
     opened = False
+    max_private = _env_limit("CHILDWATCH_MAX_PRIVATE_CLIENTS", 1)
     try:
         data = PrivateRequest.model_validate(await asyncio.wait_for(ws.receive_json(), 10))
         if len(data.reason.strip()) < 5:
@@ -284,8 +454,12 @@ async def private_live(ws: WebSocket):
         with worker._lock:
             if not worker._running or worker._source_type not in ("rtsp", "webcam"):
                 return
+        with worker._frame_lock:
+            if len(worker.private_clients) >= max_private:
+                code, reason = 4429, "limit"
+                return
             worker.private_clients.add(key)
-        access.log(actor, "private_start", camera, data.reason.strip())
+        await asyncio.to_thread(access.log, actor, "private_start", camera, data.reason.strip())
         opened = True
         del credentials, data
         last = time.perf_counter()
@@ -299,19 +473,34 @@ async def private_live(ws: WebSocket):
                 code, reason = 4403, "revoked"
                 break
             with worker._lock:
-                if key not in worker.private_clients or not worker._running:
+                running = worker._running
+            with worker._frame_lock:
+                if key not in worker.private_clients or not running:
                     break
                 frame = worker.private_frame
-            if time.perf_counter() - last > 3:
+                cached_ts = worker._private_jpeg_ts
+                cached_bytes = worker._private_jpeg_bytes
+            if time.perf_counter() - last > PRIVATE_STALE_SEC:
                 reason = "stale"
                 break
             if frame and frame[0] > last:
-                last = frame[0]
-                ok, jpeg = cv2.imencode(".jpg", frame[1], [cv2.IMWRITE_JPEG_QUALITY, 75])
-                if not ok or access.identify(ws) != user or key not in worker.private_clients:
+                frame_ts = frame[0]
+                last = frame_ts
+                if cached_bytes is not None and cached_ts == frame_ts:
+                    jpeg_bytes = cached_bytes
+                else:
+                    jpeg_bytes = await asyncio.to_thread(_encode_private_jpeg, frame[1])
+                    if jpeg_bytes:
+                        with worker._frame_lock:
+                            if worker.private_clients and worker.private_frame and worker.private_frame[0] == frame_ts:
+                                worker._private_jpeg_ts = frame_ts
+                                worker._private_jpeg_bytes = jpeg_bytes
+                with worker._frame_lock:
+                    still_client = key in worker.private_clients
+                if not jpeg_bytes or access.identify(ws) != user or not still_client:
                     break
-                await asyncio.wait_for(ws.send_bytes(jpeg.tobytes()), timeout=1)
-                del jpeg, frame
+                await asyncio.wait_for(ws.send_bytes(jpeg_bytes), timeout=1)
+                del jpeg_bytes, frame
             try:
                 event = await asyncio.wait_for(ws.receive(), timeout=.07)
             except asyncio.TimeoutError:
@@ -325,11 +514,13 @@ async def private_live(ws: WebSocket):
     except (WebSocketDisconnect, OSError, asyncio.TimeoutError):
         reason = "disconnect"
     finally:
-        with worker._lock:
+        with worker._frame_lock:
             worker.private_clients.discard(key)
             if not worker.private_clients:
                 worker.private_frame = None
-        access.log(actor, "private_stop" if opened else "private_denied", camera, reason)
+                worker._private_jpeg_ts = 0.0
+                worker._private_jpeg_bytes = None
+        await asyncio.to_thread(access.log, actor, "private_stop" if opened else "private_denied", camera, reason)
         with suppress(RuntimeError, OSError, WebSocketDisconnect):
             await ws.close(code=code)
 
@@ -340,6 +531,10 @@ async def ws_live(websocket: WebSocket) -> None:
     if not access.can_stream(websocket):
         await websocket.close(code=1008)
         return
+    max_live = _env_limit("CHILDWATCH_MAX_WS_LIVE_CLIENTS", 10)
+    if not _ws_live_try_enter(websocket.app.state, max_live):
+        await websocket.close(code=1013)
+        return
     await websocket.accept()
     worker: CameraPipelineWorker = websocket.app.state.worker
     try:
@@ -347,10 +542,13 @@ async def ws_live(websocket: WebSocket) -> None:
             if not access.can_stream(websocket):
                 await websocket.close(code=1008)
                 return
-            telemetry = worker.get_telemetry()
-            await websocket.send_text(telemetry.model_dump_json())
-            await asyncio.sleep(0.25)
+            payload = worker.get_telemetry_json_cached()
+            await websocket.send_text(payload)
+            active = worker._running and worker._scene_state != "hibernate"
+            await asyncio.sleep(0.25 if active else 0.60)
     except WebSocketDisconnect:
         return
     except Exception:
         return
+    finally:
+        _ws_live_leave(websocket.app.state)

@@ -40,21 +40,21 @@ Nguyên tắc: Chất lượng CCTV thật ưu tiên tuyệt đối, dedup bằn
 | `unidatapro_cross_test` | HuggingFace: `UniDataPro/fight-detection-video` | Giữ riêng 100% làm `cross_test` ngoài miền, không đưa vào Train. |
 | `gmdcsa24_fall` | GitHub: `ekramalam/GMDCSA24-A-Dataset-for-Human-Fall-Detection-in-Videos` | Hiệu chuẩn Kênh F té ngã. |
 
-## 3. Quy Trình Huấn Luyện Chuẩn (Prompt 1 → Prompt 4)
+## 3. Quy Trình Huấn Luyện Chuẩn
 
-1. **Chuẩn bị dữ liệu & lọc trùng (`Prompt 1`):**
+1. **Chuẩn bị dữ liệu & lọc trùng:**
    - `python training/scripts/download_all.py`
    - `python training/scripts/dedup_audit.py`
-2. **Trích Pose Cache & Nhánh 2A `DyadGCN-Lite` (`Prompt 2`):**
+2. **Trích Pose Cache & Nhánh 2A `DyadGCN-Lite`:**
    - `python training/scripts/extract_pose_cache.py`
    - `python training/scripts/train_2a_dyadgcn.py`
-3. **Nhánh 2B `VideoMAE-v2-Small` + Hard-Negative Mining + Fusion (`Prompt 3`):**
+3. **Nhánh 2B `VideoMAE-v2-Small` + Hard-Negative Mining + Fusion:**
    - `python training/scripts/train_2b_videomae_small.py --resume`
    - `python training/scripts/train_fusion.py`
-4. **Xuất 4 file ONNX (opset 17) & kiểm định parity (`Prompt 4`):**
+4. **Xuất 4 file ONNX (opset 17) & kiểm định parity:**
    - `python training/scripts/export_jetson_onnx.py`
    - `python training/scripts/export_jetson_onnx.py --verify-pack`
-5. **Chạy tự động nối chuỗi qua đêm (sau khi hoàn tất script ở Prompt 4):**
+5. **Chạy tự động nối chuỗi qua đêm:**
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\training\scripts\run_train_all.ps1
    ```

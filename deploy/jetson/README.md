@@ -2,6 +2,18 @@
 
 **CHƯA KIỂM CHỨNG TRÊN JETSON.** Gói thử dùng TensorRT 10 trực tiếp cho cả bốn mô hình, gồm YuNet. Dùng nguồn thử được phép. Xem [hướng dẫn từng bước](../../docs/QUY_TRINH_JETSON_1CAM.md) trong kho mã.
 
+## Bàn giao gói thử LAN
+
+**ĐÃ ĐO THẬT trên máy phát triển.** Dựng gói mới bằng `deploy/jetson/package_for_jetson.py` và kiểm tra bằng `--verify` để tạo `runtime/jetson_bundle` (archive, `SHA256SUMS`, `bundle_manifest.json`, `release.draft.json`). Khi chuyển sang máy khác, mang archive, `SHA256SUMS` và `bundle_manifest.json` cùng nhau. Dùng `release.draft.json` để chuẩn bị hồ sơ phát hành.
+
+| Giai đoạn | Việc cần làm |
+|---|---|
+| Chuẩn bị trước khi kết nối | Chuẩn bị Jetson Orin Nano Super 8 GB, NVMe, nguồn và tản nhiệt cho chế độ 25 W, JetPack tương ứng, camera H.264 một luồng, switch PoE, CA nội bộ, Android, iPhone và máy tính trực. Chuẩn bị phụ thuộc cài đặt trước nếu LAN bị cách ly. |
+| Kết nối lần đầu | Ghi IP thật của Jetson, tên đăng nhập SSH và dấu vân tay SSH đã xác minh. Địa chỉ ví dụ trong tài liệu có thể trùng một máy khác. Xác nhận đồng bộ giờ, SSD, kiến trúc aarch64, phiên bản JetPack và chế độ nguồn. Chuyển gói vào thư mục mới, chạy `sha256sum -c SHA256SUMS` và làm theo [hướng dẫn chuyển gói](../../docs/QUY_TRINH_JETSON_1CAM.md#2-mang-mô-hình-từ-windows-sang-jetson). |
+| Cài trên bàn thử | Dựng bốn engine trên Jetson. Cấu hình MediaMTX, HTTPS với IP Jetson trong SAN, CA tin cậy trên thiết bị nhận, ntfy mặc định từ chối truy cập và kênh thử riêng. Giữ chế độ im lặng khi kiểm tra hình đã che mặt, phân quyền, `/health` và `/v1/health`. Xác nhận bốn engine qua `verify_jetson_live.sh`. |
+| Nghiệm thu | Thử ntfy trên từng thiết bị và khi khóa theo [quy trình đo thực địa](../../frontend/README.md#5-nghiệm-thu-ntfy-trên-jetson). Ghi rõ phạm vi đạt và thiết bị đủ điều kiện trực. Hoàn thành ba vòng camera, mất mạng và phục hồi, rồi đo tải 24 giờ ở 25 W theo [quy trình một camera](../../docs/QUY_TRINH_JETSON_1CAM.md). |
+| Đưa vào sử dụng | Dùng bản phát hành đã ký và đã duyệt. Nếu thiết bị đã có dữ liệu, kiểm tra bản sao lưu nhất quán, thử khôi phục và chuẩn bị bản quay lui được phép. Chỉ chuyển bản trong cửa sổ bảo trì có người trực thay thế. |
+
 ## 1. Kiểm tra trước khi dùng hình ảnh tại trường
 
 - Xác nhận hồ sơ sử dụng dữ liệu tại trường, quyền giám sát, thời hạn lưu và quyền dùng dữ liệu để học riêng. Chỉ chọn cho phép học khi có căn cứ và ghi mã văn bản. Bản gốc hoạt động ngay cả khi kho bổ sung trống.
@@ -29,7 +41,7 @@ Sau khi xác thực gói, đặt thư mục childwatch-runtime tại /opt. Kiể
 1. Dùng env.example làm mẫu cho /etc/childwatch/childwatch.env. Đặt MTX_PATHS_CAM1_SOURCE cho một camera duy nhất. Khai báo CHILDWATCH_ADMIN_PASSWORD tối thiểu 12 ký tự và CHILDWATCH_ADMIN_TOTP bí mật Base32 ngẫu nhiên 32 ký tự đã đăng ký trong ứng dụng xác thực. Chỉ dùng để khởi tạo lần đầu. Sau khi có tài khoản, xóa giá trị khởi tạo khỏi tệp và khởi động lại. Dịch vụ trường yêu cầu xác thực và mặc định im lặng khi chưa duyệt.
 2. Cài server.crt và server.key ở /etc/childwatch. Chứng thư cần bao gồm IP LAN của máy. Chỉ cho phép dịch vụ cần thiết đọc khóa. Cài CA vào máy gửi và thiết bị nhận. Kiểm tra cấu hình mẫu nginx-childwatch.conf, cài vào /etc/nginx/conf.d, chạy `sudo nginx -t` trước khi bật. Bảo đảm tường lửa giới hạn mạng nội bộ.
 3. Máy chủ ntfy mặc định từ chối truy cập. Đặt base-url HTTPS cổng 8443, tạo quyền gửi bằng token, quyền đọc riêng cho mỗi người trực, trực tổng, kỹ thuật và BGH. Cấu hình CHILDWATCH_NTFY_USER_<username> cho từng giám thị. Dùng tên tài khoản viết thường. Chỉ dùng HTTPS với IP LAN, không chuyển hướng, không gửi ảnh. Ấn thông báo mở đúng phiếu sau đăng nhập. Khi đổi cấu hình kiểm tra lại các tệp dịch vụ có sẵn vì trình cài không ghi đè tệp môi trường.
-4. Khởi động nginx, ntfy, mediamtx và safecam. Truy cập HTTPS, kiểm tra đăng nhập, thiết lập lịch trực, kiểm tra quyền người dùng, hình đã che mặt, mất kết nối và đồng hồ. Trên một máy giám sát độc lập, chạy `python3 watch_camera.py https://<IP-LAN>`. Chuyển đầu ra ALERT và RECOVERED tới kênh trực kỹ thuật của trường. Không thể phát hiện mất điện toàn thiết bị chỉ bằng tiến trình trên chính máy đó.
+4. Khởi động nginx, ntfy, mediamtx và safecam. Truy cập HTTPS, kiểm tra đăng nhập, thiết lập lịch trực, kiểm tra quyền người dùng, hình đã che mặt, mất kết nối và đồng hồ. Trên một máy giám sát độc lập, từ thư mục gốc của gói đã giải nén chạy `python3 deploy/jetson/watch_camera.py "https://${jetson_ip}"`, với `jetson_ip` là IPv4 LAN đã xác minh trên máy giám sát. Chuyển đầu ra ALERT và RECOVERED tới kênh trực kỹ thuật của trường. Không thể phát hiện mất điện toàn thiết bị chỉ bằng tiến trình trên chính máy đó.
 
 ## 4. Cổng nghiệm thu tại thiết bị
 

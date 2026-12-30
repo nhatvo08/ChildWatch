@@ -10,6 +10,7 @@ from pydantic import BaseModel, AwareDatetime, Field
 from backend.app.core.db import VN, epoch, is_open, validate_event_id
 from backend.app.core.models import EventRecord, EventKind, AlertLevel
 from backend.app.core.access import operators
+from backend.app.core.lan import topic_url, destination
 
 router = APIRouter(prefix="/api/v1")
 
@@ -32,6 +33,24 @@ def duty(request: Request):
             dict(id=i, starts_at=iso(a), ends_at=iso(b), primary=p, backup=q)
             for i, a, b, p, q in c.execute("SELECT * FROM duty ORDER BY starts")
         ]
+
+
+@router.get("/duty/channels")
+def duty_channels(request: Request):
+    names = operators(request)
+    desk = bool(topic_url("desk"))
+    groups = {}
+    channels = {}
+    for name in names:
+        target = "user:" + name
+        direct = bool(topic_url(target))
+        route = target if direct else "desk"
+        key = destination(route)
+        channels[name] = dict(
+            route="personal" if direct else "desk" if desk else "missing",
+            group=groups.setdefault(key, len(groups) + 1),
+        )
+    return dict(desk=desk, channels=channels)
 
 
 @router.post("/duty")
@@ -163,6 +182,23 @@ def page(
     return dict(
         items=items, total=total, open_count=opened, closed_count=summary["total"] - opened, summary=summary
     )
+
+
+@router.get("/events/alerts")
+def pending_alerts(request: Request):
+    """Reconcile missed WebSocket updates without fetching evidence or notes."""
+    state = request.app.state
+    with state.db.tx() as c:
+        rows = c.execute(
+            """SELECT event_id, event_kind, onset_utc, json_extract(payload_json,'$.zone.name') zone_name
+               FROM events WHERE review_state='pending'
+               AND COALESCE(json_extract(payload_json,'$.origin'),'camera')='camera'
+               AND COALESCE(json_extract(payload_json,'$.is_demo'),0)=0
+               AND (event_kind='tamper' OR (level='RED_CONFIRMED' AND ?=0
+                    AND COALESCE(json_extract(payload_json,'$.shadow_mode'),0)=0))
+               ORDER BY created_epoch DESC, rowid DESC""", (state.config.device.shadow_mode,)
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 @router.get("/events/{eid}")

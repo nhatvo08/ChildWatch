@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -18,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 from starlette.requests import HTTPConnection
+from backend.app.core.lan import topic_url
 
 router = APIRouter(prefix="/api/v1")
 COOKIE = "cw_session"
@@ -74,6 +76,7 @@ class Access:
         self.sessions = {}
         self.attempts = {}
         self.lock = threading.RLock()
+        self._scrypt_sem = threading.BoundedSemaphore(2)
         with db.tx() as c:
             c.executescript("""
                 CREATE TABLE IF NOT EXISTS accounts(
@@ -116,15 +119,28 @@ class Access:
             )
 
     def save(self, data):
+        if data.clear_live and (data.role != "admin" or not data.camera_access):
+            raise HTTPException(422, "Chỉ quản trị viên có quyền camera mới được xem riêng.")
+        if data.totp_secret:
+            try:
+                otp_at(data.totp_secret.get_secret_value(), 1)
+            except ValueError as exc:
+                raise HTTPException(422, "Khóa xác thực không hợp lệ.") from exc
+
+        new_salt: str | None = None
+        new_digest: str | None = None
+        if data.password:
+            new_salt = secrets.token_hex(16)
+            # Run CPU/memory-heavy scrypt outside both access.lock and db._lock.
+            with self._scrypt_sem:
+                new_digest = derive(data.password.get_secret_value(), new_salt)
+
         with self.lock, self.db.tx() as c:
-            if data.clear_live and (data.role != "admin" or not data.camera_access):
-                raise HTTPException(422, "Chỉ quản trị viên có quyền camera mới được xem riêng.")
             old = c.execute("SELECT * FROM accounts WHERE username=?", (data.username,)).fetchone()
             if not old and not data.password:
                 raise HTTPException(422, "Cần mật khẩu cho tài khoản mới.")
-            if data.password:
-                salt = secrets.token_hex(16)
-                digest = derive(data.password.get_secret_value(), salt)
+            if new_salt is not None and new_digest is not None:
+                salt, digest = new_salt, new_digest
             else:
                 salt, digest = old["salt"], old["password_hash"]
             secret = data.totp_secret.get_secret_value() if data.totp_secret else (old["otp"] if old else "")
@@ -192,47 +208,83 @@ class Access:
     def login(self, req, data, *, recheck=False):
         key = req.client.host if req.client else "-"
         now = time.monotonic()
+        req_step = int(time.time() // 30)
+        password = data.password.get_secret_value()
+        token_matched = False
+        row_snapshot: dict[str, str] | None = None
+
+        # Phase 1 (< 1 ms): rate-limit check & read salt/hash, then release both locks.
         with self.lock:
             attempts = [a for a in self.attempts.get(key, []) if now - a < 60]
             if len(attempts) >= 8:
                 raise HTTPException(429, "Vui lòng thử lại sau một phút.")
             self.attempts[key] = attempts + [now]
-            user = None
-            password = data.password.get_secret_value()
-            if self.mode == "token" and self.token_ok(password):
-                user = self.local_user()
+            mode_snapshot = self.mode
+            if mode_snapshot == "token" and self.token_ok(password):
+                token_matched = True
             elif self.accounts:
                 with self.db.tx() as c:
-                    row = c.execute(
-                        "SELECT * FROM accounts WHERE username=? AND enabled", (data.username,)
+                    r = c.execute(
+                        "SELECT username, salt, password_hash FROM accounts WHERE username=? AND enabled",
+                        (data.username,),
                     ).fetchone()
-                    candidate = derive(password, row["salt"] if row else "00" * 16)
-                    if row and hmac.compare_digest(candidate, row["password_hash"]):
-                        if not row["otp"]:
-                            user = public(row)
-                        else:
-                            step = int(time.time() // 30)
-                            for slot in (step, step - 1, step + 1):
-                                if slot > row["last_step"] and hmac.compare_digest(
-                                    data.otp.encode(), otp_at(row["otp"], slot).encode()
-                                ):
-                                    c.execute(
-                                        "UPDATE accounts SET last_step=? WHERE username=?",
-                                        (slot, data.username),
-                                    )
+                    if r is not None:
+                        row_snapshot = {
+                            "username": r["username"],
+                            "salt": r["salt"],
+                            "password_hash": r["password_hash"],
+                        }
+
+        # Phase 2 (outside all locks): bounded scrypt derivation (always runs with dummy salt if user missing).
+        password_ok = False
+        if not token_matched and mode_snapshot == "accounts":
+            salt_for_kdf = row_snapshot["salt"] if row_snapshot is not None else "00" * 16
+            with self._scrypt_sem:
+                candidate = derive(password, salt_for_kdf)
+            if row_snapshot is not None and hmac.compare_digest(candidate, row_snapshot["password_hash"]):
+                password_ok = True
+
+        # Phase 3 (< 1 ms): re-verify enabled state, atomic TOTP anti-replay update, issue session.
+        user = None
+        if token_matched:
+            with self.lock:
+                if self.mode == "token":
+                    user = self.local_user()
+        elif password_ok and row_snapshot is not None:
+            with self.lock, self.db.tx() as c:
+                row = c.execute(
+                    "SELECT * FROM accounts WHERE username=? AND enabled", (data.username,)
+                ).fetchone()
+                if row is not None and hmac.compare_digest(row["password_hash"], row_snapshot["password_hash"]):
+                    if not row["otp"]:
+                        user = public(row)
+                    else:
+                        for slot in (req_step, req_step - 1, req_step + 1):
+                            if slot > row["last_step"] and hmac.compare_digest(
+                                data.otp.encode(), otp_at(row["otp"], slot).encode()
+                            ):
+                                cur = c.execute(
+                                    "UPDATE accounts SET last_step=? WHERE username=? AND last_step < ?",
+                                    (slot, data.username, slot),
+                                )
+                                if cur.rowcount == 1:
                                     user = public(row)
-                                    break
-            if not user:
-                self.log("anonymous", "login", "session", "denied")
-                raise HTTPException(401, "Kiểm tra tài khoản, mật khẩu và mã xác thực.")
+                                break
+
+        if not user:
+            self.log("anonymous", "login", "session", "denied")
+            raise HTTPException(401, "Kiểm tra tài khoản, mật khẩu và mã xác thực.")
+
+        with self.lock:
             self.attempts.pop(key, None)
             if recheck:
                 if self.mode != "accounts" or user != self.identify(req) or not user["clear_live"]:
                     raise HTTPException(403)
                 return None, user
             sid = secrets.token_urlsafe(32)
-            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now}
-            self.sessions[sid] = (user, now + TTL, self.mode)
+            now_after = time.monotonic()
+            self.sessions = {k: v for k, v in self.sessions.items() if v[1] > now_after}
+            self.sessions[sid] = (user, now_after + TTL, self.mode)
             return sid, user
 
     def can_stream(self, req):
@@ -254,7 +306,7 @@ def allowed(user, method, path):
         return admin
     if not user["camera_access"]:
         return False
-    if path.startswith(("/stream/", "/events")) and path != "/stream/upload":
+    if path.startswith(("/stream/", "/events")) and path not in ("/stream/upload", "/stream/privacy"):
         return method == "GET" or user["role"] != "board"
     return admin
 
@@ -273,7 +325,9 @@ async def guard(req, call_next):
     if key in ("/auth/me", "/auth/login", "/auth/logout"):
         return await call_next(req)
     if not user or not allowed(user, req.method, key):
-        access.log(user["username"] if user else "anonymous", req.method, key[:130], "denied")
+        await asyncio.to_thread(
+            access.log, user["username"] if user else "anonymous", req.method, key[:130], "denied"
+        )
         return JSONResponse({"detail": "Không có quyền truy cập."}, status_code=403 if user else 401)
     if (
         os.getenv("CHILDWATCH_SCHOOL_MODE") == "1"
@@ -282,20 +336,42 @@ async def guard(req, call_next):
     ):
         return JSONResponse({"detail": "Thao tác này chỉ dùng trên máy phát triển."}, status_code=403)
     response = await call_next(req)
-    if (
+    skip_duplicate_privacy_log = (
+        req.method == "POST" and key == "/stream/privacy" and response.status_code == 200
+    )
+    if not skip_duplicate_privacy_log and (
         req.method != "GET"
         or "/keyframe/" in path
         or path.endswith(("/clip", "/mjpeg"))
         or key.startswith("/events/")
         or key.startswith("/reports")
     ):
-        access.log(user["username"], req.method, key[:130], str(response.status_code))
+        await asyncio.to_thread(access.log, user["username"], req.method, key[:130], str(response.status_code))
     return response
+
+
+def session_payload(request, user):
+    school = os.getenv("CHILDWATCH_SCHOOL_MODE") == "1"
+    admin = bool(user and user["role"] == "admin" and user["camera_access"])
+    dev = admin and not school
+    capabilities = dict(
+        upload_video=dev, test_notification=dev,
+        train=dev and (request.app.state.paths.repo_root / "training/scripts/train_fusion.py").is_file(),
+    )
+    route = "none"
+    if user and user["camera_access"] and user["role"] == "operator":
+        if topic_url("user:" + user["username"]):
+            route = "personal"
+        elif topic_url("desk"):
+            route = "desk"
+        else:
+            route = "missing"
+    return {"mode": request.app.state.access.mode, "user": user, "capabilities": capabilities, "lan_route": route}
 
 
 @router.get("/auth/me")
 def me(request: Request):
-    return {"mode": request.app.state.access.mode, "user": request.state.user}
+    return session_payload(request, request.state.user)
 
 
 @router.post("/auth/login")
@@ -311,7 +387,7 @@ def login(data: Login, request: Request, response: Response):
         secure=request.url.scheme == "https" or os.getenv("CHILDWATCH_SECURE_COOKIE") == "1",
     )
     access.log(user["username"], "login", "session")
-    return {"user": user, "mode": access.mode}
+    return session_payload(request, user)
 
 
 @router.post("/auth/logout")

@@ -116,12 +116,12 @@ function Timeline({ item }: { item: EventRecord }) {
 
 function historyLabel(value: string) {
   const names: Record<string, string> = {
-    pending: "Chờ nhận", delivered: "Đã giao", retry: "Chưa giao được", camera: "Camera", manual: "Giáo viên báo",
+    pending: "Chờ nhận", delivered: "Máy chủ đã tiếp nhận", fallback: "Chuyển kênh", reminder: "Nhắc nhận", retry: "Chưa giao được", camera: "Camera", manual: "Giáo viên báo",
     created: "Tạo phiếu", missed: "Giáo viên báo bỏ sót", acknowledged: "Đã nhận", uncertain: "Chờ duyệt độc lập",
     confirmed_violence: "Xác nhận sự cố", playful: "Đùa giỡn", false_positive: "Báo nhầm",
     confirmed_entry: "Xác nhận có người vào", restricted_entry: "Vào vùng cấm",
     zone_count: "Số người trong vùng", zone_exit: "Vùng đã trống", zone_link: "Liên kết phiếu",
-    review: "Xác minh", escalated: "Chuyển dự phòng", overdue: "Quá hạn", clip: "Mở đoạn phim",
+    review: "Xác minh", escalated: "Xếp hàng dự phòng", overdue: "Quá hạn", clip: "Mở đoạn phim",
     keyframe: "Mở ảnh", fight: "Xô xát", fall: "Té ngã", bullying_corner: "Dồn góc", tamper: "Sự cố thiết bị",
   };
   return value.replace(/\b[a-z]+(?:_[a-z]+)*\b/gi, text => Object.hasOwn(names, text) ? names[text] : text);
@@ -198,6 +198,7 @@ export function EventPanel({ initial, onSaved, full = false }: {
       setEditing(false);
       setRelated(false);
       setDirty(false);
+      window.dispatchEvent(new Event("childwatch-reviewed"));
       onSaved(updated);
     } catch {
       setError("Chưa lưu được phản hồi. Kiểm tra người phụ trách, quyền duyệt và ghi chú rồi thử lại.");
@@ -213,7 +214,7 @@ export function EventPanel({ initial, onSaved, full = false }: {
       {item.origin === "camera" && <span className={`cw-badge ${pres.badgeClass}`}>{pres.label}</span>}
       <span className={`cw-badge ${getReviewBadgeClass(review.review_state)}`}>{reviewLabel(item)}</span>
       {review.overdue && <strong className="text-xs text-rose-800 dark:text-rose-200">Quá hạn</strong>}
-      {review.escalated && <span className="cw-muted">Đã chuyển dự phòng</span>}
+      {review.escalated && <span className="cw-muted">Đã xếp hàng dự phòng</span>}
     </div>
     <div className="space-y-1">
       <p className="font-semibold">{getEventKindLabel(item.event_kind)} · {eventSource(item)}</p>

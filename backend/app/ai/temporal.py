@@ -25,6 +25,20 @@ class Evidence:
         frames = [(t, f) for t, f in self.ring if start - 1e-6 <= t < end - 1e-6]
         self.pending[eid] = (onset, start, end, violence, frames)
 
+    def sample_keyframes(self, onset=None, count=3, window_sec=3.0):
+        """Return up to `count` blurred frames sampled around `onset` from `self.ring`."""
+        if not self.ring or count <= 0:
+            return []
+        if onset is not None:
+            nearby = [f for t, f in self.ring if abs(t - onset) <= window_sec]
+            pool = nearby if nearby else [f for _, f in self.ring]
+        else:
+            pool = [f for _, f in self.ring]
+        if not pool:
+            return []
+        idxs = np.linspace(0, len(pool) - 1, num=count, dtype=int)
+        return [pool[int(i)] for i in idxs]
+
     def update(self, now, frame=None):
         if frame is not None:
             self.ring.append((now, frame))

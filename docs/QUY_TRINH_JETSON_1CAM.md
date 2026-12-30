@@ -44,7 +44,7 @@ Cần thấy `aarch64` và đủ dung lượng cho mô hình, bộ nhớ đệm 
 
 ## 2. Mang mô hình từ Windows sang Jetson
 
-Gói nằm trong `runtime/jetson_bundle`. Bản GitHub không chứa trọng số. Dựng lại khi mã hoặc mô hình thay đổi trên máy phát triển có đủ bốn tệp ONNX, cấu hình và thư viện giao diện. Không dùng gói cũ 334a542 cho hướng dẫn này.
+Bản GitHub không chứa trọng số. Dựng gói mới trên máy phát triển có đủ bốn tệp ONNX, cấu hình và thư viện giao diện vào thư mục mặc định `runtime/jetson_bundle`.
 
 ~~~powershell
 Set-Location F:\ChildWatch
@@ -60,18 +60,29 @@ if ($LASTEXITCODE) { throw "Dừng tại bước đóng gói" }
 
 ~~~powershell
 Set-Location F:\ChildWatch
-.venv/Scripts/python.exe -B deploy/jetson/package_for_jetson.py --verify
+$bundleDir = "runtime/jetson_bundle"
+.venv/Scripts/python.exe -B deploy/jetson/package_for_jetson.py --verify --output-dir $bundleDir
 if ($LASTEXITCODE) { throw "Không chuyển gói lỗi" }
-$dest = "jetson@192.168.1.100"
-ssh $dest "mkdir -p ~/cw-test-trt10"
-if ($LASTEXITCODE) { throw "Kiểm tra SSH" }
-Push-Location runtime/jetson_bundle
-Get-FileHash childwatch_jetson_runtime.tar.gz -Algorithm SHA256
-scp childwatch_jetson_runtime.tar.gz SHA256SUMS bundle_manifest.json "${dest}:cw-test-trt10/"
-$copyStatus = $LASTEXITCODE
-Pop-Location
-if ($copyStatus) { throw "Chuyển gói chưa thành công" }
+$dest = (Read-Host "Nhập user@IP Jetson đã xác minh").Trim()
+if ($dest -notmatch '^[a-zA-Z_][a-zA-Z0-9_-]*@(?:[0-9]{1,3}\.){3}[0-9]{1,3}$') {
+    throw "Dùng dạng user@IPv4 của Jetson"
+}
+ssh -o StrictHostKeyChecking=ask $dest 'set -e; test $(uname -m) = aarch64; test -r /etc/nv_tegra_release; test ! -e /opt/childwatch-runtime; mkdir -p ~/cw-test-trt10'
+if ($LASTEXITCODE) { throw "Kiểm tra SSH, JetPack và thư mục cài. Máy đã cài cần theo mục 9." }
+Push-Location $bundleDir
+try {
+    Get-FileHash childwatch_jetson_runtime.tar.gz -Algorithm SHA256
+    scp -o StrictHostKeyChecking=yes childwatch_jetson_runtime.tar.gz SHA256SUMS bundle_manifest.json "${dest}:cw-test-trt10/"
+    if ($LASTEXITCODE) { throw "Chuyển gói chưa thành công" }
+} finally {
+    Pop-Location
+}
+ssh -o StrictHostKeyChecking=yes $dest 'cd ~/cw-test-trt10 && sha256sum -c SHA256SUMS'
+if ($LASTEXITCODE) { throw "Gói trên Jetson chưa qua kiểm tra mã băm" }
+ssh -o StrictHostKeyChecking=yes $dest
 ~~~
+
+Với máy đã có bản chạy hoặc dữ liệu, theo mục 9 về cập nhật trong cửa sổ bảo trì.
 
 **Trên Jetson mới, tại bàn thử.** So sánh mã băm với máy gửi và bản ghi phát hành đã xác thực. SHA256SUMS đi cùng gói chỉ kiểm tra tính toàn vẹn. Mỗi lần dựng có thể tạo mã băm khác.
 
@@ -214,18 +225,21 @@ Kiểm tra tên IP trong SAN và ngày hết hạn. Xóa bản sao dư của kh�
 **Kênh tin nhắn.** Sửa `sudoedit /etc/childwatch/ntfy-server.yml`. Đặt `base-url: "https://192.168.1.100:8443"`, giữ `auth-default-access: "deny-all"` và địa chỉ nghe `127.0.0.1:8090`. Xem [phân quyền ntfy](https://docs.ntfy.sh/config/) và [tùy chọn cấu hình của v2.11.0](https://raw.githubusercontent.com/binwiederhier/ntfy/v2.11.0/cmd/user.go). Ví dụ cho hệ thống mới, nhập mật khẩu riêng khi được hỏi. Chỉ xem đầu ra tạo token ở phiên quản trị riêng tư.
 
 ~~~bash
-cw_ntfy() {
-  sudo -u safecam env NTFY_CONFIG_FILE=/etc/childwatch/ntfy-server.yml /usr/local/bin/ntfy "$@"
-}
-cw_ntfy user add publisher
-for topic in desk tech board teacher1 teacher2
-do
-  cw_ntfy access publisher "$topic" write-only || break
-  cw_ntfy user add "read_$topic" || break
-  cw_ntfy access "read_$topic" "$topic" read-only || break
-done
-cw_ntfy access
-cw_ntfy token add publisher
+(
+  set -e
+  cw_ntfy() {
+    sudo -u safecam env NTFY_CONFIG_FILE=/etc/childwatch/ntfy-server.yml /usr/local/bin/ntfy "$@"
+  }
+  cw_ntfy user add publisher
+  for topic in desk tech board teacher1 teacher2
+  do
+    cw_ntfy access publisher "$topic" write-only
+    cw_ntfy user add "read_$topic"
+    cw_ntfy access "read_$topic" "$topic" read-only
+  done
+  cw_ntfy access
+  cw_ntfy token add publisher
+)
 ~~~
 
 Kiểm tra đủ từng quyền trước khi dùng. Mỗi người đăng ký đúng kênh với tài khoản chỉ đọc của mình, ví dụ read_teacher1 đọc teacher1. Cấp tài khoản riêng cho từng người bổ sung. Chỉ ứng dụng giữ token của publisher. Tài khoản đọc ntfy và tài khoản đăng nhập ChildWatch được quản lý riêng.
@@ -246,10 +260,18 @@ Dùng IP riêng bằng số cho các URL. Kênh desk dùng khi không có ca. H�
 
 ~~~bash
 cd /opt/childwatch-runtime
-sudo systemctl restart ntfy mediamtx safecam
-sudo systemctl is-active nginx ntfy mediamtx safecam
-curl -fsS https://192.168.1.100:8443/v1/health
-curl -fsS https://192.168.1.100/health | python3 -m json.tool
+read -r -p 'IPv4 LAN của Jetson trong chứng thư: ' jetson_ip
+(
+  set -euo pipefail
+  python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$jetson_ip"
+  sudo systemctl restart ntfy mediamtx safecam
+  for unit in nginx ntfy mediamtx safecam
+  do
+    sudo systemctl is-active "$unit"
+  done
+  curl -fsS --max-time 10 "https://${jetson_ip}:8443/v1/health"
+  curl -fsS --max-time 10 "https://${jetson_ip}/health" | python3 -m json.tool
+)
 ~~~
 
 Lần đầu nạp mô hình có thể lâu. Kiểm tra lại sau khi có hình liên tục và đồng hồ đã đồng bộ ít nhất 30 giây. Quan sát kết quả qua hai lần đọc cách nhau vài giây.
@@ -272,8 +294,8 @@ Lần đầu nạp mô hình có thể lâu. Kiểm tra lại sau khi có hình 
 **Thử nhận tin trên điện thoại hoặc máy trực.** Trong ứng dụng ntfy, thêm máy chủ `https://192.168.1.100:8443`, đăng nhập bằng read_teacher1 và đăng ký chủ đề teacher1. Dùng kênh thử trước khi giao tài khoản. Trên Jetson chạy lệnh sau, nhập mật khẩu của publisher khi được hỏi. Lệnh thứ hai kiểm tra tài khoản đọc bị từ chối ở kênh của người khác.
 
 ~~~bash
-curl --fail --user publisher --data 'ChildWatch - tin thu kenh truc 1' https://192.168.1.100:8443/teacher1
-curl --user read_teacher1 -sS -o /dev/null -w '%{http_code}\n' 'https://192.168.1.100:8443/teacher2/json?poll=1'
+curl --fail --user publisher --data 'ChildWatch - tin thu kenh truc 1' "https://${jetson_ip:?nhap IPv4 tu buoc khoi dong}:8443/teacher1"
+curl --user read_teacher1 -sS -o /dev/null -w '%{http_code}\n' "https://${jetson_ip:?nhap IPv4 tu buoc khoi dong}:8443/teacher2/json?poll=1"
 ~~~
 
 Thiết bị trực 1 phải nhận đúng một tin, thiết bị trực 2 không nhận tin đó. Lệnh thứ hai cần trả 403 với mật khẩu hợp lệ. Nếu gặp 401, xác minh lại tài khoản trước khi kết luận về phân quyền. Thử lại từng kênh với người phụ trách. Phép thử này chỉ xác minh đường truyền và phân quyền ntfy. Để đánh giá token của ứng dụng, kiểm tra thêm tin kỹ thuật do ChildWatch tạo ở bước 7.

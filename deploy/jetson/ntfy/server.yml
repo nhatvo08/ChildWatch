@@ -1,20 +1,19 @@
 # Self-hosted ntfy server configuration for ChildWatch (100% On-Premise LAN)
-# Runs directly on Jetson Orin Nano Super at port 8090 — zero Internet required.
-# Phones (Android/iOS ntfy app) and PCs on the school LAN subscribe to:
-#   https://<jetson-lan-ip>:8443/childwatch-cam01
+# Local delivery without a cloud relay. Immediate background delivery on iOS is not guaranteed.
+# Subscribe only to an authorized topic via https://<jetson-lan-ip>:8443/<topic>.
 
 listen-http: "127.0.0.1:8090"
 auth-file: "/opt/childwatch-runtime/runtime/ntfy-auth.db"
 auth-default-access: "deny-all"
 
-# Set to your Jetson LAN IP after install (e.g. http://192.168.1.100:8090)
+# Set to the external LAN address after TLS setup (e.g. https://192.168.1.100:8443)
 base-url: "http://127.0.0.1:8090"
 
 # Store notification cache on SSD M.2 NVMe (never microSD)
 cache-file: "/opt/childwatch-runtime/runtime/ntfy_cache.db"
 cache-duration: "24h"
 
-# Keep attachments lightweight (blurred keyframes are < 150 KB)
+# ChildWatch duty alerts use text and a link only. Server-side attachment limits follow.
 attachment-cache-dir: "/opt/childwatch-runtime/runtime/ntfy_attachments"
 attachment-total-size-limit: "200M"
 attachment-file-size-limit: "2M"

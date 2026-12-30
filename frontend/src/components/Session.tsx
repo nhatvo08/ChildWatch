@@ -6,7 +6,7 @@ import { getSession, login, logout } from "@/lib/operations";
 import { ROLES } from "@/lib/labels";
 import type { SessionInfo, User } from "@/lib/types";
 
-const UserContext = createContext<(User & { mode: SessionInfo["mode"] }) | null>(null);
+const UserContext = createContext<(User & Omit<SessionInfo, "user">) | null>(null);
 
 export function useUser() {
   const user = useContext(UserContext);
@@ -125,7 +125,7 @@ export function Session({ children }: { children: ReactNode }) {
 
   return (
     <UserContext.Provider key={[session.mode, user.username, user.role, user.camera_access, user.clear_live].join("/")}
-      value={{ ...user, mode: session.mode }}>
+      value={{ ...user, mode: session.mode, capabilities: session.capabilities, lan_route: session.lan_route }}>
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-cream-border bg-cream-surface px-4 py-2 text-xs dark:border-graphite-border dark:bg-graphite-surface print:hidden">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <strong className="break-all">{user.username}</strong>

@@ -109,8 +109,12 @@ class Session:
     def run(self, outputs, feed, *, probe=False):
         with self.lock:
             try:
-                x = np.ascontiguousarray(feed[self.key], dtype=np.float32)
-                if x.shape != self.shape or not np.isfinite(x).all():
+                raw_in = feed[self.key]
+                if isinstance(raw_in, np.ndarray) and raw_in.dtype == np.float32 and raw_in.flags["C_CONTIGUOUS"]:
+                    x = raw_in
+                else:
+                    x = np.ascontiguousarray(raw_in, dtype=np.float32)
+                if x.shape != self.shape or not (np.isfinite(x.min()) and np.isfinite(x.max())):
                     raise ValueError(f"Invalid input: {self.name}")
                 self.cuda.copy(self.ptrs[self.key], x.ctypes.data, x.nbytes, 1)
                 if not self.ctx.execute_v2([self.ptrs[n] for n in self.names]):
@@ -119,7 +123,7 @@ class Session:
                 for key in self.outputs:
                     y = np.empty(self.shapes[key], np.float32)
                     self.cuda.copy(y.ctypes.data, self.ptrs[key], y.nbytes, 2)
-                    if not np.isfinite(y).all():
+                    if not (np.isfinite(y.min()) and np.isfinite(y.max())):
                         raise FloatingPointError(f"Nonfinite output: {self.name}/{key}")
                     result[key] = y
                 values = [result[n] for n in (outputs or self.outputs)]

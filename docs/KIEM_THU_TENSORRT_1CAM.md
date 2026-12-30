@@ -40,7 +40,7 @@ Ba cột số trong ô cuối lần lượt ứng với demo_fight_01, demo_play
 
 Các lượt lặp đo khả năng tái hiện trên cùng mẫu. Chưa có cơ sở để tính tỷ lệ phát hiện hay báo nhầm tổng quát. Tách lỗi gợi ý vàng khỏi kết quả kiểm tra thực thi FP16. Không điều chỉnh ngưỡng theo clip demo. Cần đánh giá trên tập độc lập và quan sát im lặng tại trường.
 
-**Gói bàn giao** nằm ở `runtime/jetson_bundle/childwatch_jetson_runtime.tar.gz`, SHA-256 `c5652be2ec993b9ce624b4fa6abc3e3daebe61b0ea50f16674bc08528f93cd3a`. Ba vòng kiểm tra phiếu chạy trên bản trước khi bỏ hai dòng trắng cuối tệp Python. Đã đối chiếu cây cú pháp không đổi và đóng gói, kiểm tra lại ba lần. Khi dựng lại, dùng mã mới của đúng gói vừa tạo. Mã nguồn nằm trên GitHub, trọng số và tệp video giữ nội bộ.
+**Lưu ý gói bàn giao:** Biên bản này ghi kết quả đo TensorRT 10.8 trên GTX 1650 tại mốc 57/57 bài kiểm thử backend (gói thử thời điểm đó có SHA-256 `c5652be2ec993b9ce624b4fa6abc3e3daebe61b0ea50f16674bc08528f93cd3a`, đã dọn khỏi `runtime/`). Trước khi chuyển lên Jetson, luôn dựng lại gói mới bằng `deploy/jetson/package_for_jetson.py` và đối chiếu đúng `SHA256SUMS` vừa tạo. Mã nguồn nằm trên GitHub, trọng số và tệp video giữ nội bộ.
 
 ## 4. Điều kiện đi tiếp
 

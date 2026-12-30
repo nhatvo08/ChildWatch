@@ -11,6 +11,7 @@ import type {
   NotificationTestResponse,
   SampleClipInfo,
   SampleListResponse,
+  StreamPrivacyResponse,
   StreamStartRequest,
   StreamStartResponse,
   StreamStopResponse,
@@ -77,6 +78,20 @@ export function stopStream(): Promise<StreamStopResponse> {
   return requestJson<StreamStopResponse>("/api/v1/stream/stop", {
     method: "POST",
   });
+}
+
+export function setStreamDisplay(payload: {
+  anonymize_faces?: boolean;
+  show_overlay?: boolean;
+}): Promise<StreamPrivacyResponse> {
+  return requestJson<StreamPrivacyResponse>("/api/v1/stream/privacy", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function setStreamPrivacy(anonymizeFaces: boolean): Promise<StreamPrivacyResponse> {
+  return setStreamDisplay({ anonymize_faces: anonymizeFaces });
 }
 
 export function fetchSamples(): Promise<SampleListResponse> {

@@ -46,7 +46,21 @@ def test_session_roles_duty_and_manual_review(monkeypatch):
         payload = dict(starts_at=iso(now - 1), ends_at=iso(now + 120), primary="one", backup="two")
         assert admin.post(base + "/duty", json=payload).status_code == 200
         assert admin.post(base + "/duty", json=payload).status_code == 409
-        assert login("one").is_success
+        monkeypatch.setenv("CHILDWATCH_NTFY_URL", "https://10.20.30.40/desk")
+        monkeypatch.setenv("CHILDWATCH_NTFY_USER_one", "https://10.20.30.40/solo")
+        monkeypatch.delenv("CHILDWATCH_NTFY_USER_two", raising=False)
+        routes = admin.get(base + "/duty/channels")
+        assert "10.20" not in routes.text and "solo" not in routes.text
+        assert routes.json()["channels"]["one"]["route"] == "personal"
+        assert routes.json()["channels"]["two"]["route"] == "desk"
+        monkeypatch.setenv("CHILDWATCH_SCHOOL_MODE", "1")
+        assert not any(admin.get(base + "/auth/me").json()["capabilities"].values())
+        for path in ("/notifications/test", "/stream/upload", "/training/jobs"):
+            assert admin.post(base + path, json={}).status_code == 403
+        monkeypatch.delenv("CHILDWATCH_SCHOOL_MODE")
+        assert login("one").json()["lan_route"] == "personal"
+        assert user.get(base + "/duty/channels").status_code == 403
+        assert user.get(base + "/events/alerts").json() == []
         assert user.get(base + "/auth/users").status_code == 403
         assert user.get(base + "/reports").status_code == 403
         incident = user.post(
@@ -64,6 +78,7 @@ def test_session_roles_duty_and_manual_review(monkeypatch):
         assert user.post(uri, json=final).json()["review"]["training_label"] == "fall"
         assert user.get(base + "/events/page?kind=fall&state=closed&report=true").json()["total"] == 1
         assert login("boss").is_success
+        assert user.get(base + "/events/alerts").status_code == 403
         assert user.get(base + "/reports").json()["rows"][0]["missed"] == 1
         assert user.get(base + "/events").status_code == 403
         assert admin.post(uri, json=dict(review_state="false_positive", note="trùng")).is_success
@@ -98,9 +113,10 @@ def test_durable_delivery_and_retention(tmp_path):
         return False
 
     flush(db, now + 62, send)
-    assert len(received) == 4
+    # With no shift, the initial alert still waiting subsumes both desk reminders.
+    assert len(received) == 2
     assert {e[2] for e in received} == {"live", "tech"}
-    assert db.get_event("live").review.escalated
+    assert not db.get_event("live").review.escalated
     db.update_review("live", "acknowledged")
     received.clear()
     flush(db, now + 72, send)

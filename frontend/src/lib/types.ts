@@ -37,6 +37,27 @@ export type JobStatus = "queued" | "running" | "completed" | "failed" | "stopped
 
 export type ComputeDevice = "auto" | "cuda" | "cpu";
 
+export type SceneState =
+  | "idle"
+  | "hibernate"
+  | "monitoring"
+  | "watching_pairs"
+  | "verifying_behavior"
+  | "alerting"
+  | "signal_warning";
+
+export type FrameFitMode = "native_16_9" | "letterbox" | "cropped_16_9";
+
+export interface BehaviorLikelihood {
+  violence: number;
+  possible: number;
+  playful: number;
+  normal: number;
+  yellow_threshold: number;
+  red_threshold: number;
+  dominant: "normal" | "playful" | "possible" | "violence";
+}
+
 export interface EventScores {
   dyad_gcn: number;
   videomae_small: number;
@@ -123,11 +144,23 @@ export interface LiveTelemetryFrame {
   stream_running: boolean;
   source_type: StreamSourceType | null;
   fps_actual: number;
+  target_fps: number;
+  frame_latency_ms: number;
   tier_active: string;
   alert_level: AlertLevel;
+  scene_state: SceneState;
   people_count: number;
   active_pairs: number;
+  faces_blurred_count: number;
+  motion_level: number;
+  top_fusion_score: number | null;
+  behavior_probs: BehaviorLikelihood | null;
+  source_position_sec: number | null;
+  source_duration_sec: number | null;
+  frame_fit_mode: FrameFitMode;
   tamper_ok: boolean;
+  anonymize_faces: boolean;
+  show_overlay: boolean;
   device_health: DeviceHealth;
   latest_event: EventRecord | null;
 }
@@ -149,6 +182,12 @@ export interface StreamStartResponse {
 export interface StreamStopResponse {
   stream_running: boolean;
   stopped_at_utc: string;
+}
+
+export interface StreamPrivacyResponse {
+  anonymize_faces: boolean;
+  show_overlay: boolean;
+  stream_running: boolean;
 }
 
 export interface SampleClipInfo {
@@ -192,7 +231,25 @@ export interface User {
   clear_live?: boolean;
   mfa: boolean;
 }
+export interface Capabilities {
+  upload_video: boolean;
+  test_notification: boolean;
+  train: boolean;
+}
+export type LanRoute = "personal" | "desk" | "missing" | "none";
+export interface DutyChannels {
+  desk: boolean;
+  channels: Record<string, { route: LanRoute; group: number }>;
+}
+export interface PendingAlert {
+  event_id: string;
+  event_kind: EventKind;
+  onset_utc: string;
+  zone_name: string | null;
+}
 export interface SessionInfo {
+  capabilities: Capabilities;
+  lan_route: LanRoute;
   user: User | null;
   mode: "demo" | "accounts" | "token";
 }
@@ -283,6 +340,7 @@ export interface DatasetInfo {
 export interface DatasetsListResponse {
   datasets: DatasetInfo[];
   manifest_present: boolean;
+  audit_status: "verified" | "overlap" | "unknown";
   locked_test_sha256: string | null;
 }
 
@@ -328,6 +386,7 @@ export interface ModelArtifactInfo {
 }
 
 export interface BenchmarkMetricBlock {
+  samples?: number;
   accuracy?: number;
   precision?: number;
   recall?: number;

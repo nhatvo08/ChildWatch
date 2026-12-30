@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "last_synced_utc": "2026-12-28T16:38:18Z",
+  "last_synced_utc": "2026-12-30T09:15:37Z",
   "project": {
     "name": "ChildWatch (SafeCam AI)",
     "profile": "Full Config A",
@@ -10,7 +10,7 @@
   "guardrails": {
     "camera_profile": "1 Camera @ 12 FPS (1 FPS hibernate via MediaMTX + NVDEC)",
     "tier1_pose": "YOLO26s-pose (672x384, 16:9 no-letterbox) + IoU tracking + DyadTube + Top-12 S_prio",
-    "tier2a": "DyadGCN-Lite (~1.64M params, 3.2s window)",
+    "tier2a": "DyadGCN-Lite (~1.49M params, 3.2s window)",
     "tier2b": "VideoMAE-v2-Small (ViT-Small ~21.88M params, 16x224x224, Semaphore=1)",
     "fusion": "Occlusion-Gated Fusion + Temperature Scaling",
     "tier3": "Co-Walking Veto (1.5s, cosine_similarity >= 0.70) + NORMAL/YELLOW_REVIEW/RED_CONFIRMED",
@@ -22,9 +22,10 @@
   },
   "api_contract": {
     "version": "2.0",
-    "rest_endpoints_count": 41,
+    "rest_endpoints_count": 47,
     "websocket_endpoints": [
-      "/ws/live"
+      "/ws/live",
+      "/ws/private"
     ]
   },
   "datasets": [
@@ -82,7 +83,7 @@
       "owner": "neon high",
       "status": "done",
       "verification_label": "ĐÃ ĐO THẬT",
-      "evidence": "download_all.py (exit 0) + dedup_audit.py PASS 2 lần liên tiếp (exit 0, giống hệt locked_test SHA256 dc5cc9b4...): 2,815 quét -> 2,670 clip sạch (train=1757, val=377, locked_test=377, cross_test=5, fall_calib=154), 0% leakage, 9 clip demo."
+      "evidence": "download_all.py (exit 0) + dedup_audit.py quét 2,815 -> 2,670 clip (train=1757, val=377, locked_test=377, cross_test=5, fall_calib=154), 9 clip demo. LƯU Ý KIỂM TOÁN (30/12/2026): bản manifest cũ còn 83/282 clip rwf2000 trong locked_test trùng source_stem với train; đã vá dedup_audit.py, extract_pose_cache.py, train_2a_dyadgcn.py và train_fusion.py — chờ chạy lại đợt train sạch."
     },
     {
       "id": "EPIC-02a",
@@ -100,7 +101,7 @@
       "owner": "neon high",
       "status": "done",
       "verification_label": "ĐÃ ĐO THẬT",
-      "evidence": "VideoMAE-v2-Small (21.88M params, peak VRAM 811.51 MB trên GTX 1650) + HNM (105 hard-neg) + Occlusion-Gated Fusion (khớp trên Val). Locked Test (377 clips): Best-F1 Acc=96.55%, F1=96.64%, P=97.91%, R=95.41%, FPR=2.21%, AUC=0.9888; Low-FPR Acc=95.23%, F1=95.21%, FPR=0.55%; kiểm chứng 2 lần PASS."
+      "evidence": "VideoMAE-v2-Small (21.88M params, peak VRAM 811.51 MB trên GTX 1650) + HNM (105 hard-neg) + Occlusion-Gated Fusion (khớp trên Val). Locked Test cũ (377 clips, lưu ý có rò rỉ source_stem rwf2000 cần chấm lại sau đợt train sạch): Best-F1 Acc=96.55%, F1=96.64%, P=97.91%, R=95.41%, FPR=2.21%, AUC=0.9888; Low-FPR Acc=95.23%, F1=95.21%, FPR=0.55%."
     },
     {
       "id": "EPIC-03",
@@ -109,7 +110,7 @@
       "owner": "neon high",
       "status": "done",
       "verification_label": "ĐÃ ĐO THẬT",
-      "evidence": "Xuất đủ 4 ONNX opset 17 vào models/onnx/ (pose 39.6 MB, dyadgcn 5.7 MB, videomae_v2_small 85.8 MB, yunet 0.22 MB) + SHA256SUMS; Parity 100 mẫu thật PASS (dyadgcn max_diff=0.0, videomae max_diff=4e-6, pose mean_px=0.0); --verify-pack PASS 2 lần."
+      "evidence": "Xuất đủ 4 ONNX opset 17 vào models/onnx/ (pose 39.6 MB, dyadgcn 5.7 MB, videomae_v2_small 85.8 MB, yunet 0.22 MB) + SHA256SUMS; Parity PASS (dyadgcn 100 mẫu max_diff=0.0, videomae 100 mẫu max_diff=4e-6, pose 74 mẫu mean_px=0.0); --verify-pack PASS 2 lần."
     },
     {
       "id": "EPIC-04a",
@@ -163,7 +164,7 @@
       "owner": "neon high",
       "status": "in_progress",
       "verification_label": "ĐÃ ĐO THẬT",
-      "evidence": "Windows, commit 1a5caa9. pytest -v backend/tests 34/34 × 3, typecheck và Next build × 3, 5 trang ở 3 kích thước, verify-pack và gói Jetson × 3, mã thoát 0. Phát trọn 3 clip × 3 vòng, còn 2/3 phiếu vàng nhầm ở clip đùa giỡn. Xem docs/KIEM_THU_1CAM.md. CHƯA KIỂM CHỨNG TRÊN JETSON. Chưa có dữ liệu theo dõi 7 và 14 ngày tại trường."
+      "evidence": "Windows, commit 1a5caa9. pytest -v backend/tests 34/34 × 3, typecheck và Next build × 3, 5 trang ở 3 kích thước, verify-pack và gói Jetson × 3, mã thoát 0. Phát trọn 3 clip × 3 vòng, còn 2/3 phiếu vàng nhầm ở clip đùa giỡn. Ngày 29/12/2026 trên máy phát triển: HTTPS tới đầu nhận thử trên IP Wi-Fi cùng máy đạt, pytest -v backend/tests 64/64, build và typecheck đạt, node frontend/tests/lan-smoke.cjs đạt 8/8 nhóm, mã thoát 0. Desktop Chrome, Pixel 7 và iPhone 15 mô phỏng Chromium mở đúng phiếu và Đã nhận. Xem frontend/README.md. CHƯA KIỂM CHỨNG TRÊN JETSON, ntfy và thiết bị thật khi khóa máy, p95 qua LAN trường. Chưa có dữ liệu theo dõi 7 và 14 ngày tại trường."
     },
     {
       "id": "EPIC-08",
@@ -172,7 +173,7 @@
       "owner": "neon high",
       "status": "in_progress",
       "verification_label": "ĐÃ ĐO THẬT",
-      "evidence": "Windows, 3 lượt mỗi bước. pytest -v backend/tests 48/48 × 3, typecheck, Next build, Chrome, --verify-pack và đóng gói Jetson × 3, mã thoát 0. Một phiếu vùng cấm mỗi clip mẫu, báo vàng nhầm ở 1/3 lượt đùa giỡn, mức xô xát còn dao động. Xem docs/KIEM_THU_EPIC_08.md. Đã bổ sung docs/QUY_TRINH_JETSON_1CAM.md và ChildWatch_Chuc_nang_theo_vai_tro.xlsx (liên kết trong README). Kiểm tra cú pháp lệnh, gói runtime và 374 ô trên 6 trang Excel đạt 3/3 lượt trên máy phát triển. Đã đo TensorRT 10.8 trên GTX 1650, 4/4 engine chạy FP16 hỗn hợp. Sau sửa VideoMAE, pytest 57/57 × 3, giao diện, ONNX và đóng gói × 3. Phát 3 clip × 3 vòng trên gói đã giải nén, demo_playful_01 còn báo vàng nhầm 3/3. Xem docs/KIEM_THU_TENSORRT_1CAM.md. CHƯA KIỂM CHỨNG TRÊN JETSON, còn nghiệm thu tại trường."
+      "evidence": "Windows: đã hoàn thiện các tối ưu runtime (Grabber + điều tốc 4 nấc FPS, Pose FP32 trên GTX 1650 + Hungarian tracker, DyadTracker chuẩn pose_time, Che mặt Option A, worker nền 2B + LUT, Veto Safety-First, tách scrypt/event-loop/trần client & LiveProvider). Ngày 30/12/2026: pytest -q backend/tests đạt 107/107 (exit 0), --verify-pack 4/4 ONNX PASS (exit 0), frontend typecheck & Next build PASS (exit 0). Đã đo TensorRT 10.8 trên GTX 1650, 4/4 engine chạy FP16 hỗn hợp (xem docs/KIEM_THU_TENSORRT_1CAM.md); demo_playful_01 còn báo vàng nhầm. Các gói runtime cũ trong runtime/ đã dọn, cần dựng lại bằng package_for_jetson.py trước khi chuyển sang bo mạch. CHƯA KIỂM CHỨNG TRÊN JETSON, chưa có số đo khi khóa màn hình hoặc p95 trên LAN thật."
     }
   ]
 }

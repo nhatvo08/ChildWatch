@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -89,16 +90,29 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
         while True:
             await asyncio.sleep(6 * 3600)
             try:
-                db.purge_expired(days=config.privacy.auto_purge_days)
+                await asyncio.to_thread(db.purge_expired, days=config.privacy.auto_purge_days)
+            except Exception:
+                pass
+
+    def _send_disk_warning(message: str) -> None:
+        delivery.deliver("tech", message, "")
+
+    async def _periodic_disk_guard_loop() -> None:
+        while True:
+            await asyncio.sleep(15 * 60)
+            try:
+                await asyncio.to_thread(db.guard_disk_space, alert_callback=_send_disk_warning)
             except Exception:
                 pass
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         db.purge_expired(days=config.privacy.auto_purge_days)
+        db.guard_disk_space(alert_callback=_send_disk_warning)
         monitor_task = asyncio.create_task(camera.monitor(_app.state))
         relay_task = asyncio.create_task(delivery.relay(db, config))
         purge_task = asyncio.create_task(_periodic_purge_loop())
+        disk_guard_task = asyncio.create_task(_periodic_disk_guard_loop())
 
         if os.environ.get("CHILDWATCH_AUTOSTART_CAMERA", "").strip().lower() in ("1", "true", "yes"):
             src_type = os.environ.get("CHILDWATCH_AUTOSTART_SOURCE_TYPE", "rtsp").strip().lower()
@@ -119,7 +133,8 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
         finally:
             monitor_task.cancel()
             relay_task.cancel()
-            await asyncio.gather(relay_task, monitor_task, return_exceptions=True)
+            disk_guard_task.cancel()
+            await asyncio.gather(relay_task, monitor_task, disk_guard_task, return_exceptions=True)
             purge_task.cancel()
             try:
                 await purge_task
@@ -127,6 +142,7 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
                 pass
             worker.stop()
             job_runner.stop_all()
+            worker.backend.close()
 
     app = FastAPI(
         title="ChildWatch (SafeCam AI — Full Config A)",
@@ -250,4 +266,17 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+_default_app: FastAPI | None = None
+_default_app_lock = threading.Lock()
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy PEP 562 entrypoint for `uvicorn backend.app.main:app` without eager model loading."""
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            with _default_app_lock:
+                if _default_app is None:
+                    _default_app = create_app()
+        return _default_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

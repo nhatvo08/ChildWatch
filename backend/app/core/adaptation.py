@@ -140,9 +140,13 @@ def usable_clip(path, privacy=None):
         capture.release()
 
 
+MAX_PENDING_SAMPLES = 200
+
+
 class Companion:
-    def __init__(self, db):
+    def __init__(self, db, max_pending_samples: int = MAX_PENDING_SAMPLES):
         self.db = db
+        self.max_pending_samples = max(1, int(max_pending_samples))
         self.last = 0.0
         self.scene = None
         self.profile = {}
@@ -193,6 +197,13 @@ class Companion:
                         "pending",
                         None,
                     ),
+                )
+                c.execute(
+                    """DELETE FROM samples WHERE id IN (
+                        SELECT id FROM samples WHERE environment=? AND label='pending'
+                        ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET ?
+                    )""",
+                    (self.policy["environment"], self.max_pending_samples),
                 )
 
     def annotate(self, e):

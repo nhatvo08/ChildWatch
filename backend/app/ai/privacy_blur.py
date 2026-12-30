@@ -86,18 +86,56 @@ def _iou(a: FaceBox, b: FaceBox) -> float:
     return float(inter) / float(max(1, union))
 
 
-def merge_union_boxes(boxes: Sequence[FaceBox], iou_threshold: float = 0.25) -> list[FaceBox]:
-    """Merge overlapping face boxes into their conservative bounding union."""
+def merge_union_boxes(
+    boxes: Sequence[FaceBox],
+    iou_threshold: float = 0.55,
+    containment_threshold: float = 0.85,
+) -> list[FaceBox]:
+    """Merge same-face boxes via order-independent containment suppression & bounded IoU."""
+    ordered = sorted(boxes, key=lambda b: b.area, reverse=True)
     merged: list[FaceBox] = []
-    for box in boxes:
+    for box in ordered:
         combined = False
         for idx, existing in enumerate(merged):
-            if _iou(existing, box) >= iou_threshold:
+            ix1 = max(existing.x1, box.x1)
+            iy1 = max(existing.y1, box.y1)
+            ix2 = min(existing.x2, box.x2)
+            iy2 = min(existing.y2, box.y2)
+            inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+            if inter <= 0:
+                continue
+
+            ux1 = min(existing.x1, box.x1)
+            uy1 = min(existing.y1, box.y1)
+            ux2 = max(existing.x2, box.x2)
+            uy2 = max(existing.y2, box.y2)
+            union_area = max(1, (ux2 - ux1) * (uy2 - uy1))
+
+            # Containment suppression: small YuNet box inside larger Pose Head Box -> collapse into 1 box
+            min_area = max(1, min(existing.area, box.area))
+            if (float(inter) / float(min_area)) >= containment_threshold:
+                max_area = max(1, max(existing.area, box.area))
+                if union_area <= 1.25 * max_area:
+                    merged[idx] = FaceBox(x1=ux1, y1=uy1, x2=ux2, y2=uy2, source="union")
+                else:
+                    larger = existing if existing.area >= box.area else box
+                    merged[idx] = FaceBox(
+                        x1=larger.x1,
+                        y1=larger.y1,
+                        x2=larger.x2,
+                        y2=larger.y2,
+                        source="union",
+                    )
+                combined = True
+                break
+
+            iou = float(inter) / float(max(1, existing.area + box.area - inter))
+            if iou >= iou_threshold and union_area <= 1.5 * max(1, existing.area + box.area):
                 merged[idx] = FaceBox(
-                    x1=min(existing.x1, box.x1),
-                    y1=min(existing.y1, box.y1),
-                    x2=max(existing.x2, box.x2),
-                    y2=max(existing.y2, box.y2),
+                    x1=ux1,
+                    y1=uy1,
+                    x2=ux2,
+                    y2=uy2,
                     source="union",
                 )
                 combined = True
@@ -210,7 +248,7 @@ def _fallback_head_from_person_bbox(
 
 
 def _apply_strong_region_blur(frame: np.ndarray, box: FaceBox) -> None:
-    """Apply irreversible pixelation + Gaussian blur inside box (in-place)."""
+    """Apply irreversible 1/8 pixelation + bounded [15..31] Gaussian blur inside box (in-place)."""
     roi = frame[box.y1 : box.y2, box.x1 : box.x2]
     if roi.size == 0:
         return
@@ -220,8 +258,8 @@ def _apply_strong_region_blur(frame: np.ndarray, box: FaceBox) -> None:
     pixelated = cv2.resize(roi, (small_w, small_h), interpolation=cv2.INTER_LINEAR)
     restored = cv2.resize(pixelated, (rw, rh), interpolation=cv2.INTER_NEAREST)
 
-    kx = max(15, (rw // 2) | 1)
-    ky = max(15, (rh // 2) | 1)
+    kx = min(31, max(15, (rw // 2) | 1))
+    ky = min(31, max(15, (rh // 2) | 1))
     blurred = cv2.GaussianBlur(restored, (kx, ky), 0)
     frame[box.y1 : box.y2, box.x1 : box.x2] = blurred
 
@@ -318,7 +356,11 @@ class DoubleFaceBlur:
         person_bboxes: Sequence[Sequence[float]] | None = None,
         anonymize: bool = True,
     ) -> PrivacyBlurResult:
-        """Return a privacy-blurred copy of `frame` using YuNet U Pose Head Box."""
+        """Always return a privacy-blurred copy of `frame` (YuNet U Pose Head Box) for evidence protection.
+
+        `anonymize` is kept strictly for backward caller compatibility and never disables blurring.
+        """
+        _ = anonymize
         output = frame.copy()
         height, width = output.shape[:2]
         failed = False

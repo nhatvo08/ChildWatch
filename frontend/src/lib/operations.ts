@@ -1,6 +1,6 @@
 import { requestJson } from "./api";
 import type {
-  AuditLog, Duty, EventFilters, EventHistoryEntry, EventRecord, EventsPage, IncidentKind,
+  AuditLog, Duty, DutyChannels, PendingAlert, EventFilters, EventHistoryEntry, EventRecord, EventsPage, IncidentKind,
   Report, SessionInfo, User, UserChange,
 } from "./types";
 
@@ -17,6 +17,8 @@ export const getUsers = () => requestJson<User[]>(base + "/auth/users");
 export const saveUser = (user: UserChange) => post<User>("/auth/users", user);
 export const getAudit = () => requestJson<AuditLog>(base + "/audit?limit=50");
 export const getOperators = () => requestJson<string[]>(base + "/auth/operators");
+export const getDutyChannels = () => requestJson<DutyChannels>(base + "/duty/channels");
+export const getPendingAlerts = () => requestJson<PendingAlert[]>(base + "/events/alerts", { signal: AbortSignal.timeout(8000) });
 export const getDuty = () => requestJson<Duty[]>(base + "/duty");
 export const saveDuty = (item: Omit<Duty, "id">) => post<Duty>("/duty", item);
 export const removeDuty = (id: number) => requestJson<unknown>(base + "/duty/" + id, { method: "DELETE" });

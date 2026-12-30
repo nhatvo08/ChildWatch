@@ -16,7 +16,7 @@ def _get_db(request: Request) -> EventDatabase:
 
 
 @router.get("", response_model=list[EventRecord])
-async def list_events(
+def list_events(
     request: Request,
     level: AlertLevel | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
@@ -26,13 +26,13 @@ async def list_events(
 
 
 @router.get("/summary")
-async def get_events_summary(request: Request) -> dict[str, object]:
+def get_events_summary(request: Request) -> dict[str, object]:
     db = _get_db(request)
     return db.get_review_summary()
 
 
 @router.get("/{event_id}/keyframe/{idx}")
-async def get_event_keyframe(event_id: str, idx: int, request: Request) -> Response:
+def get_event_keyframe(event_id: str, idx: int, request: Request) -> Response:
     if idx not in (0, 1, 2):
         raise HTTPException(status_code=400, detail="Keyframe index must be 0, 1, or 2.")
     try:
@@ -58,7 +58,7 @@ async def get_event_keyframe(event_id: str, idx: int, request: Request) -> Respo
 
 
 @router.get("/{event_id}/clip")
-async def get_event_clip(event_id: str, request: Request) -> FileResponse:
+def get_event_clip(event_id: str, request: Request) -> FileResponse:
     try:
         safe_id = validate_event_id(event_id)
     except ValueError as exc:
@@ -99,7 +99,7 @@ async def get_event_clip(event_id: str, request: Request) -> FileResponse:
 
 
 @router.post("/{event_id}/review", response_model=EventRecord)
-async def review_event(
+def review_event(
     event_id: str,
     payload: EventReviewRequest,
     request: Request,

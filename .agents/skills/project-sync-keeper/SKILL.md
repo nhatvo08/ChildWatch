@@ -7,7 +7,7 @@ description: Quy trình bắt buộc đồng bộ SSOT từ docs/project_manifes
 
 ## Khi nào bắt buộc dùng
 
-- Sau khi hoàn thành bất kỳ Prompt/EPIC nào trong `docs/MASTER_LAB_TASKS.md`.
+- Sau khi hoàn thành bất kỳ EPIC hoặc mốc công việc nào trong `docs/project_manifest.json`.
 - Sau khi sửa đổi bất kỳ file lõi nào (`GEMINI.md`, `AGENTS.md`, `README.md`, `docs/API_CONTRACT.md`, `configs/config.orin_nano_1cam.yaml`).
 - Trước khi commit Git hoặc bàn giao phiên sang Agent khác.
 

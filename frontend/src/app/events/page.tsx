@@ -207,7 +207,7 @@ export default function EventsHistoryPage() {
                 <td>{item.origin === "manual" ? "—" : <span className={`cw-badge ${pres.badgeClass}`}>{pres.label}</span>}</td>
                 <td>{getEventKindLabel(item.event_kind)}
                   {item.zone && <p className="cw-muted">{item.zone.name}</p>}
-                  {item.review.escalated && <p className="cw-muted">Đã chuyển dự phòng</p>}</td>
+                  {item.review.escalated && <p className="cw-muted">Đã xếp hàng dự phòng</p>}</td>
                 <td><span className={`cw-badge ${getReviewBadgeClass(item.review.review_state)}`}>{reviewLabel(item)}</span>
                   {item.review.overdue && <p className="mt-1 text-xs font-semibold text-rose-800 dark:text-rose-300">Quá hạn</p>}
                 </td>

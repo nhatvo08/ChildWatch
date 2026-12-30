@@ -3,10 +3,11 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { CalendarPlus } from "lucide-react";
 import { formatVietnamTime, schoolTimeInput, schoolTimeUtc } from "@/lib/labels";
-import { getDuty, getOperators, removeDuty, saveDuty } from "@/lib/operations";
-import type { Duty } from "@/lib/types";
+import { getDuty, getDutyChannels, getOperators, removeDuty, saveDuty } from "@/lib/operations";
+import type { Duty, DutyChannels } from "@/lib/types";
 
 export function DutyCalendar() {
+  const [routes, setRoutes] = useState<DutyChannels>();
   const [operators, setOperators] = useState<string[]>([]);
   const [shifts, setShifts] = useState<Duty[] | null>(null);
   const [primary, setPrimary] = useState("");
@@ -18,8 +19,9 @@ export function DutyCalendar() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([getOperators(), getDuty()]).then(([names, list]) => {
+    Promise.all([getOperators(), getDuty(), getDutyChannels().catch(() => undefined)]).then(([names, list, channels]) => {
       if (!active) return;
+      setRoutes(channels);
       setOperators(names);
       setShifts(list);
     }).catch(() => { if (active) setError("Chưa tải được lịch trực. Hãy làm mới."); });
@@ -57,6 +59,19 @@ export function DutyCalendar() {
   const active = shifts?.find(s => Date.parse(s.starts_at) <= clock && Date.parse(s.ends_at) > clock);
   const valid = (s: Duty) => operators.includes(s.primary) && operators.includes(s.backup);
 
+  function routing(a: string, b: string) {
+    if (!routes) return "Chưa kiểm tra được kênh nhận tin.";
+    const x = routes.channels[a], y = routes.channels[b];
+    if (!x || !y) return "Cần kiểm tra lại quyền người trực.";
+    const warnings = [];
+    for (const [name, info] of [[a, x], [b, y]] as const) {
+      if (info.route === "desk") warnings.push(name + " thiếu kênh cá nhân, tin chuyển về bàn trực.");
+      if (info.route === "missing") warnings.push(name + " chưa có kênh nhận, tin sẽ chờ gửi.");
+    }
+    if (x.group === y.group && x.route !== "missing") warnings.push("Trùng kênh nhận, chỉ gửi một lời nhắc.");
+    return warnings.join(" ");
+  }
+
   return <section className="space-y-4 print:hidden">
     <header className="cw-header">
       <h2 className="text-lg font-semibold">Lịch trực khu vực chính</h2>
@@ -67,6 +82,8 @@ export function DutyCalendar() {
       {active && valid(active) ?
         <p className="cw-info">Đang trực · {active.primary} · Dự phòng · {active.backup} · Hết ca lúc {formatVietnamTime(active.ends_at)}</p> :
         <p className="cw-warning">Chưa có đủ người trực hợp lệ vào thời điểm này.</p>}
+      {routes && !routes.desk && <p className="cw-warning">Chưa cấu hình kênh bàn trực khi trống ca.</p>}
+      {primary && backup && routing(primary, backup) && <p role="status" className="cw-warning">{routing(primary, backup)}</p>}
       {operators.length < 2 ? <p className="cw-muted">Cần ít nhất hai tài khoản giám thị đang hoạt động có quyền xem camera để phân ca.</p> :
         <form className="cw-card grid items-end gap-3 p-4 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_1fr_auto]" onSubmit={add}>
           <label className="cw-field">Bắt đầu · Giờ Việt Nam
@@ -99,7 +116,10 @@ export function DutyCalendar() {
                 <p className="cw-muted">Trống đến {formatVietnamTime(shifts[i+1].starts_at)}</p>}
             </td>
             <td>{s.primary}</td><td>{s.backup}</td>
-            <td>{Date.parse(s.ends_at) <= clock ? "Đã kết thúc" : !valid(s) ? "Kiểm tra quyền" : s.id === active?.id ? "Đang trực" : "Sắp tới"}</td>
+            <td>{Date.parse(s.ends_at) <= clock ? "Đã kết thúc" : !valid(s) ? "Kiểm tra quyền" : s.id === active?.id ? "Đang trực" : "Sắp tới"}
+              {Date.parse(s.ends_at) > clock && routing(s.primary, s.backup) &&
+                <p className="cw-warning mt-1">{routing(s.primary, s.backup)}</p>}
+            </td>
             <td><button className="cw-button" disabled={busy} onClick={() => remove(s)}>Xóa ca</button></td>
           </tr>)}</tbody>
         </table>

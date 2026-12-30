@@ -1,14 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Bell, ChartColumn, Eye, Moon, SlidersHorizontal, Sun, Users } from "lucide-react";
+import { LiveProvider } from "./LiveProvider";
 import { Session, useUser } from "@/components/Session";
 
 function Workspace({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || "/";
   const user = useUser();
+  const router = useRouter();
+  const landing = pathname === "/" && !user.camera_access && user.role !== "operator";
+  useEffect(() => { if (landing) router.replace("/reports/"); }, [landing, router]);
   const [dark, setDark] = useState(false);
   const admin = user.role === "admin";
   const nav = [
@@ -53,11 +57,11 @@ function Workspace({ children }: { children: React.ReactNode }) {
         </button>
       </nav>
       <main className="min-w-0 flex-1 overflow-x-hidden pb-24 md:pb-0">
-        {current ? children : <div className="cw-card mx-auto mt-10 max-w-sm space-y-4 p-6">
+        <LiveProvider>{current ? children : landing ? <p className="p-4">Đang mở báo cáo…</p> : <div className="cw-card mx-auto mt-10 max-w-sm space-y-4 p-6">
           <h1 className="cw-title">Chưa được cấp quyền</h1>
-          <p className="text-sm">Liên hệ quản trị viên nếu cần truy cập khu vực này.</p>
+          <p className="text-sm">{nav.length ? "Liên hệ quản trị viên nếu cần truy cập khu vực này." : "Tài khoản chưa có khu vực được phép xem. Liên hệ quản trị viên để được cấp quyền camera."}</p>
           {nav[0] && <Link className="cw-primary" href={nav[0].href}>Mở {nav[0].label.toLowerCase()}</Link>}
-        </div>}
+        </div>}</LiveProvider>
       </main>
     </div>
   );

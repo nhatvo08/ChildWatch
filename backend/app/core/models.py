@@ -45,6 +45,18 @@ JobStatus = Literal["queued", "running", "completed", "failed", "stopped"]
 
 ComputeDevice = Literal["auto", "cuda", "cpu"]
 
+SceneState = Literal[
+    "idle",
+    "hibernate",
+    "monitoring",
+    "watching_pairs",
+    "verifying_behavior",
+    "alerting",
+    "signal_warning",
+]
+
+FrameFitMode = Literal["native_16_9", "letterbox", "cropped_16_9"]
+
 
 # ---------------------------------------------------------------------------
 # Schema 1: event.created (v2.0)
@@ -151,6 +163,18 @@ class DeviceHealth(BaseModel):
     uptime_sec: int = Field(ge=0)
 
 
+class BehaviorLikelihood(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    violence: float = Field(ge=0.0, le=1.0)
+    possible: float = Field(ge=0.0, le=1.0)
+    playful: float = Field(ge=0.0, le=1.0)
+    normal: float = Field(ge=0.0, le=1.0)
+    yellow_threshold: float = Field(ge=0.0, le=1.0)
+    red_threshold: float = Field(ge=0.0, le=1.0)
+    dominant: Literal["normal", "playful", "possible", "violence"] = "normal"
+
+
 class LiveTelemetryFrame(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -158,11 +182,23 @@ class LiveTelemetryFrame(BaseModel):
     stream_running: bool
     source_type: StreamSourceType | None = None
     fps_actual: float = Field(ge=0.0)
+    target_fps: float = Field(default=12.0, ge=0.0)
+    frame_latency_ms: float = Field(default=0.0, ge=0.0)
     tier_active: str
     alert_level: AlertLevel
+    scene_state: SceneState = "idle"
     people_count: int = Field(ge=0)
     active_pairs: int = Field(ge=0)
+    faces_blurred_count: int = Field(default=0, ge=0)
+    motion_level: float = Field(default=0.0, ge=0.0, le=1.0)
+    top_fusion_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    behavior_probs: BehaviorLikelihood | None = None
+    source_position_sec: float | None = Field(default=None, ge=0.0)
+    source_duration_sec: float | None = Field(default=None, ge=0.0)
+    frame_fit_mode: FrameFitMode = "native_16_9"
     tamper_ok: bool = True
+    anonymize_faces: bool = True
+    show_overlay: bool = False
     device_health: DeviceHealth
     latest_event: EventRecord | None = None
     shadow_mode: bool = False
@@ -195,6 +231,21 @@ class StreamStopResponse(BaseModel):
 
     stream_running: bool
     stopped_at_utc: str
+
+
+class StreamPrivacyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    anonymize_faces: bool | None = None
+    show_overlay: bool | None = None
+
+
+class StreamPrivacyResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    anonymize_faces: bool
+    show_overlay: bool = False
+    stream_running: bool
 
 
 class SampleClipInfo(BaseModel):
@@ -258,6 +309,7 @@ class DatasetsListResponse(BaseModel):
 
     datasets: list[DatasetInfo]
     manifest_present: bool = False
+    audit_status: Literal["verified", "overlap", "unknown"] = "unknown"
     locked_test_sha256: str | None = None
 
 

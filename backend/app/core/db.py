@@ -7,11 +7,14 @@ allowlist validation to prevent SQL injection and path traversal.
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import shutil
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -20,6 +23,19 @@ from typing import Any
 from backend.app.core.models import ClipState, EventRecord
 
 EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+DISK_WARN_PCT = 75.0
+DISK_CLEANUP_PCT = 85.0
+DISK_CRITICAL_PCT = 92.0
+DISK_WARN_COOLDOWN_SEC = 6 * 3600
+
+
+def disk_usage_percent(path: Path) -> float:
+    """Return used disk percentage [0.0, 100.0] for the filesystem containing `path`."""
+    target = path if path.exists() else path.parent
+    usage = shutil.disk_usage(str(target))
+    if usage.total <= 0:
+        return 0.0
+    return (float(usage.used) / float(usage.total)) * 100.0
 
 REVIEW_TO_TRAINING_LABEL: dict[str, str | None] = {
     "confirmed_violence": "fight",
@@ -57,6 +73,7 @@ class EventDatabase:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.media_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._disk_usage_fn: Callable[[Path], float] = disk_usage_percent
         self._init_schema()
 
     @contextmanager
@@ -73,6 +90,10 @@ class EventDatabase:
 
     def _init_schema(self) -> None:
         with self._lock, closing(self._connect()) as conn:
+            av_row = conn.execute("PRAGMA auto_vacuum;").fetchone()
+            if not av_row or int(av_row[0]) != 2:
+                conn.execute("PRAGMA auto_vacuum = INCREMENTAL;")
+                conn.execute("VACUUM;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS events (
@@ -372,6 +393,7 @@ class EventDatabase:
         clip_url: str | None,
         duration: float | None = None,
         timing: dict | None = None,
+        clip_reason: str | None = None,
     ) -> EventRecord | None:
         validate_event_id(event_id)
         with self._lock, closing(self._connect()) as conn:
@@ -384,11 +406,17 @@ class EventDatabase:
             record = EventRecord.model_validate_json(row["payload_json"])
             record.privacy.clip_state = clip_state
             record.privacy.clip_url = clip_url
-            record.privacy.clip_duration_sec = duration
-            record.privacy.clip_reason = {
-                "partial": "Thiếu hình trước hoặc sau sự việc.",
-                "failed": "Không thể tạo clip.",
-            }.get(clip_state)
+            if duration is not None or clip_state != "purged":
+                record.privacy.clip_duration_sec = duration
+            record.privacy.clip_reason = (
+                clip_reason
+                if clip_reason is not None
+                else {
+                    "partial": "Thiếu hình trước hoặc sau sự việc.",
+                    "failed": "Không thể tạo clip.",
+                    "purged": "Đã tự động xóa clip để giải phóng dung lượng ổ đĩa.",
+                }.get(clip_state)
+            )
             if timing:
                 p = record.privacy
                 t = epoch(record.timestamps.onset_utc)
@@ -463,7 +491,217 @@ class EventDatabase:
                 (json.dumps(dict(deleted=done, errors=errors, at=time.time())),),
             )
         self._sync_feedback_jsonl()
+        self.reclaim_sqlite_space(200)
         return done
+
+    def reclaim_sqlite_space(self, pages: int = 200) -> None:
+        """Incrementally reclaim freed SQLite pages and truncate WAL file."""
+        page_count = max(1, int(pages))
+        with self._lock, closing(self._connect()) as conn:
+            conn.execute(f"PRAGMA incremental_vacuum({page_count});")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+
+    def _media_dir_size_bytes(self) -> int:
+        total = 0
+        if not self.media_root.is_dir():
+            return 0
+        for p in self.media_root.rglob("*"):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    continue
+        return total
+
+    def is_disk_critical(self, critical_pct: float = DISK_CRITICAL_PCT) -> bool:
+        """Return True when disk usage reaches the fail-safe threshold (>= 92%)."""
+        try:
+            return float(self._disk_usage_fn(self.media_root)) >= float(critical_pct)
+        except OSError:
+            return False
+
+    def guard_disk_space(
+        self,
+        *,
+        warn_pct: float = DISK_WARN_PCT,
+        cleanup_pct: float = DISK_CLEANUP_PCT,
+        critical_pct: float = DISK_CRITICAL_PCT,
+        media_quota_mb: float | None = None,
+        warn_cooldown_sec: float = DISK_WARN_COOLDOWN_SEC,
+        disk_usage_fn: Callable[[Path], float] | None = None,
+        alert_callback: Callable[[str], Any] | None = None,
+        now_epoch: float | None = None,
+    ) -> dict[str, Any]:
+        """Enforce 75%/85%/92% NVMe disk watermarks with safe FIFO cleanup keeping keyframes & DB rows."""
+        usage_fn = disk_usage_fn or self._disk_usage_fn
+        now = time.time() if now_epoch is None else float(now_epoch)
+        pct = float(usage_fn(self.media_root))
+
+        if media_quota_mb is None:
+            raw_quota = os.getenv("CHILDWATCH_EVENTS_QUOTA_MB", "").strip()
+            if raw_quota:
+                try:
+                    media_quota_mb = float(raw_quota)
+                except ValueError:
+                    media_quota_mb = None
+
+        media_bytes = self._media_dir_size_bytes() if media_quota_mb else 0
+        quota_exceeded = bool(media_quota_mb and media_bytes > media_quota_mb * 1024 * 1024)
+
+        warned = False
+        cleaned_uploads = 0
+        purged_demo = 0
+        purged_closed_clips = 0
+        purged_yellow_clips = 0
+
+        if pct >= warn_pct or quota_exceeded:
+            with self.tx() as c:
+                row = c.execute("SELECT value FROM settings WHERE key='disk_warn_last_at'").fetchone()
+                last_warn = float(json.loads(row[0])) if row else 0.0
+                if last_warn == 0.0 or (now - last_warn) >= warn_cooldown_sec:
+                    c.execute("INSERT OR REPLACE INTO settings VALUES('disk_warn_last_at',?)", (json.dumps(now),))
+                    warned = True
+            if warned:
+                msg = f"Cảnh báo dung lượng ổ đĩa thiết bị: đã dùng {pct:.1f}%."
+                if quota_exceeded and media_quota_mb:
+                    msg += f" Thư mục sự kiện vượt hạn mức {media_quota_mb:.0f} MB."
+                logging.warning(msg)
+                if alert_callback is not None:
+                    try:
+                        alert_callback(msg)
+                    except Exception:
+                        logging.exception("Disk warning callback failed")
+
+        if pct >= cleanup_pct:
+            # Priority 1: oldest files in runtime/demo_clips/uploads/ and media of is_demo events
+            uploads_dir = self.db_path.parent / "demo_clips" / "uploads"
+            if uploads_dir.is_dir():
+                upload_entries: list[tuple[Path, float]] = []
+                for p in uploads_dir.iterdir():
+                    if not p.is_file():
+                        continue
+                    try:
+                        upload_entries.append((p, p.stat().st_mtime))
+                    except OSError:
+                        continue
+                upload_entries.sort(key=lambda item: item[1])
+                for path, _mtime in upload_entries:
+                    if pct < warn_pct:
+                        break
+                    try:
+                        path.unlink()
+                        cleaned_uploads += 1
+                    except OSError:
+                        continue
+                    pct = float(usage_fn(self.media_root))
+
+            if pct >= warn_pct:
+                with self.tx() as c:
+                    demo_rows = c.execute(
+                        """SELECT event_id, payload_json FROM events
+                        WHERE json_extract(payload_json, '$.is_demo') = 1
+                        ORDER BY created_epoch ASC"""
+                    ).fetchall()
+                for row in demo_rows:
+                    if pct < warn_pct:
+                        break
+                    eid = str(row["event_id"])
+                    try:
+                        folder = self.event_media_dir(eid)
+                        removed_any = False
+                        if folder.is_dir():
+                            for item in folder.iterdir():
+                                if item.is_file():
+                                    item.unlink(missing_ok=True)
+                                    removed_any = True
+                        if removed_any:
+                            self.update_clip_state(
+                                eid,
+                                "purged",
+                                None,
+                                clip_reason="Tự động xóa dữ liệu thử nghiệm để giải phóng ổ đĩa.",
+                            )
+                            purged_demo += 1
+                            pct = float(usage_fn(self.media_root))
+                    except (OSError, ValueError):
+                        continue
+
+            # Priority 2: oldest closed events' clip.mp4 only (KEEP 3 keyframes & SQLite row)
+            if pct >= warn_pct:
+                with self.tx() as c:
+                    clip_rows = c.execute(
+                        """SELECT event_id, payload_json FROM events
+                        WHERE clip_state IN ('ready', 'partial')
+                        ORDER BY created_epoch ASC"""
+                    ).fetchall()
+                for row in clip_rows:
+                    if pct < warn_pct:
+                        break
+                    e = EventRecord.model_validate_json(row["payload_json"])
+                    if is_open(e):
+                        continue
+                    try:
+                        clip_path = self.event_media_dir(e.event_id) / "clip.mp4"
+                        if clip_path.is_file():
+                            clip_path.unlink()
+                            self.update_clip_state(
+                                e.event_id,
+                                "purged",
+                                None,
+                                clip_reason="Tự động xóa clip đã đóng để giải phóng ổ đĩa.",
+                            )
+                            purged_closed_clips += 1
+                            pct = float(usage_fn(self.media_root))
+                    except (OSError, ValueError):
+                        continue
+
+            # Priority 3: only if still >= cleanup_pct (>85%), delete oldest open YELLOW_REVIEW clip.mp4
+            # (keeps 3 keyframes & SQLite row; preserves open RED_CONFIRMED clips at highest priority)
+            if pct >= cleanup_pct:
+                with self.tx() as c:
+                    yellow_rows = c.execute(
+                        """SELECT event_id, payload_json FROM events
+                        WHERE level = 'YELLOW_REVIEW' AND clip_state IN ('ready', 'partial')
+                        ORDER BY created_epoch ASC"""
+                    ).fetchall()
+                for row in yellow_rows:
+                    if pct < warn_pct:
+                        break
+                    e = EventRecord.model_validate_json(row["payload_json"])
+                    if not is_open(e):
+                        continue
+                    try:
+                        clip_path = self.event_media_dir(e.event_id) / "clip.mp4"
+                        if clip_path.is_file():
+                            clip_path.unlink()
+                            self.update_clip_state(
+                                e.event_id,
+                                "purged",
+                                None,
+                                clip_reason="Tự động xóa clip mức chú ý để bảo vệ ổ đĩa.",
+                            )
+                            purged_yellow_clips += 1
+                            pct = float(usage_fn(self.media_root))
+                    except (OSError, ValueError):
+                        continue
+
+            self.reclaim_sqlite_space(200)
+            pct = float(usage_fn(self.media_root))
+
+        result = {
+            "disk_pct": round(pct, 2),
+            "warned": warned,
+            "quota_exceeded": quota_exceeded,
+            "cleaned_uploads": cleaned_uploads,
+            "purged_demo": purged_demo,
+            "purged_closed_clips": purged_closed_clips,
+            "purged_yellow_clips": purged_yellow_clips,
+            "critical": pct >= critical_pct,
+            "at": now,
+        }
+        with self.tx() as c:
+            c.execute("INSERT OR REPLACE INTO settings VALUES('disk_guard',?)", (json.dumps(result),))
+        return result
 
     def count_events(self) -> int:
         with self._lock, closing(self._connect()) as conn:

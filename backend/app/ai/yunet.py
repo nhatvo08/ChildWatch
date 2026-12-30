@@ -10,17 +10,21 @@ class YuNet:
         self.session = session
         self.threshold = threshold
         self.nms = nms
+        self._blob = np.zeros((1, 3, 640, 640), np.float32)
+        self._last_hw: tuple[int, int] = (0, 0)
 
     def detect(self, frame):
         # Preserve aspect ratio. YuNet expects unscaled BGR, with padding on bottom/right.
         h, w = frame.shape[:2]
         ratio = min(640 / w, 640 / h, 1.0)
         width, height = max(1, round(w * ratio)), max(1, round(h * ratio))
-        blob = np.zeros((1, 3, 640, 640), np.float32)
+        if (height, width) != self._last_hw:
+            self._blob.fill(0.0)
+            self._last_hw = (height, width)
         image = frame if ratio == 1 else cv2.resize(frame, (width, height))
-        blob[0, :, :height, :width] = image.transpose(2, 0, 1)
+        self._blob[0, :, :height, :width] = image.transpose(2, 0, 1)
         names = sorted(YUNET_OUTPUTS)
-        result = dict(zip(names, self.session.run(names, {"input": blob}), strict=True))
+        result = dict(zip(names, self.session.run(names, {"input": self._blob}), strict=True))
         boxes, scores = [], []
         for stride in (8, 16, 32):
             size = 640 // stride
