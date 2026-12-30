@@ -40,7 +40,7 @@ fi
 echo "=== [2/8] Installing minimal OS packages (ffmpeg, chrony, GStreamer tools; NO Node.js) ==="
 apt-get update -y
 apt-get install -y --no-install-recommends \
-  python3-venv python3-pip ffmpeg chrony curl ca-certificates tar
+  python3-venv python3-pip python3-opencv python3-libnvinfer gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad nginx ffmpeg chrony curl ca-certificates tar
 systemctl enable --now chrony || true
 chronyc tracking || true
 
@@ -87,12 +87,10 @@ sudo -u "${SERVICE_USER}" bash -lc "
   pip install --no-deps -e ./backend
 "
 
-echo "[INFO] Checking onnxruntime GPU/TensorRT providers inside .venv..."
-if ! sudo -u "${SERVICE_USER}" "${APP_DIR}/.venv/bin/python" -c "import onnxruntime as ort; p = ort.get_available_providers(); print('ORT providers:', p); assert 'CUDAExecutionProvider' in p or 'TensorrtExecutionProvider' in p" 2>/dev/null; then
-  echo "[ACTION REQUIRED] onnxruntime-gpu for JetPack 6 is not yet installed in ${APP_DIR}/.venv."
-  echo "  Install the matching JetPack 6 wheel from NVIDIA Jetson AI Lab, e.g.:"
-  echo "    sudo -u ${SERVICE_USER} ${APP_DIR}/.venv/bin/pip install --no-cache-dir onnxruntime-gpu --index-url https://pypi.jetson-ai-lab.io/jp6/cu126"
-fi
+sudo -u "${SERVICE_USER}" "${APP_DIR}/.venv/bin/python" -c 'import cv2,re,ctypes,tensorrt as trt; assert re.search(r"GStreamer:\s+YES",cv2.getBuildInformation()), "OpenCV requires GStreamer"; assert trt.__version__.startswith("10."), "TensorRT 10 required"; ctypes.CDLL("libcudart.so.12")'
+for plugin in rtspsrc rtph264depay h264parse nvv4l2decoder nvvidconv appsink; do
+  gst-inspect-1.0 "$plugin" >/dev/null || { echo "Missing GStreamer plugin: $plugin" >&2; exit 1; }
+done
 
 echo "=== [7/8] Installing /etc/childwatch config files & checking 4 ONNX/TRT models ==="
 mkdir -p /etc/childwatch
@@ -100,7 +98,7 @@ if [[ ! -f /etc/childwatch/childwatch.env ]]; then
   cp "${APP_DIR}/deploy/jetson/env.example" /etc/childwatch/childwatch.env
   chown root:"${SERVICE_USER}" /etc/childwatch/childwatch.env
   chmod 640 /etc/childwatch/childwatch.env
-  echo "[ACTION REQUIRED] Edit /etc/childwatch/childwatch.env (SAFECAM_CAMERA_RTSP and CHILDWATCH_PUBLIC_URL)."
+  echo "[ACTION REQUIRED] Edit /etc/childwatch/childwatch.env (MTX_PATHS_CAM1_SOURCE and CHILDWATCH_PUBLIC_URL)."
 fi
 if [[ ! -f /etc/childwatch/ntfy-server.yml ]]; then
   cp "${APP_DIR}/deploy/jetson/ntfy/server.yml" /etc/childwatch/ntfy-server.yml
@@ -108,13 +106,19 @@ if [[ ! -f /etc/childwatch/ntfy-server.yml ]]; then
   chmod 640 /etc/childwatch/ntfy-server.yml
 fi
 
-if [[ -x /usr/src/tensorrt/bin/trtexec ]] || command -v trtexec >/dev/null 2>&1; then
-  sudo -u "${SERVICE_USER}" bash "${APP_DIR}/deploy/jetson/02_build_trt_engines.sh"
-else
-  echo "[WARN] trtexec not found on this host; skipping standalone TRT build."
-fi
+sudo -u "${SERVICE_USER}" bash "${APP_DIR}/deploy/jetson/02_build_trt_engines.sh"
+(
+  cd "${APP_DIR}"
+  sudo -u "${SERVICE_USER}" .venv/bin/python -m backend.app.ai.trt_runtime
+)
 
 echo "=== [8/8] Installing systemd units (ntfy + mediamtx + safecam) ==="
+mkdir -p /etc/systemd/journald.conf.d
+cat <<'EOF' > /etc/systemd/journald.conf.d/99-childwatch.conf
+[Journal]
+SystemMaxUse=200M
+EOF
+systemctl restart systemd-journald || true
 install -m 0644 "${APP_DIR}/deploy/jetson/systemd/ntfy.service" /etc/systemd/system/ntfy.service
 install -m 0644 "${APP_DIR}/deploy/jetson/systemd/mediamtx.service" /etc/systemd/system/mediamtx.service
 install -m 0644 "${APP_DIR}/deploy/jetson/systemd/safecam.service" /etc/systemd/system/safecam.service
@@ -124,10 +128,10 @@ systemctl enable ntfy.service mediamtx.service safecam.service
 echo ""
 echo "[DONE] Jetson Orin Nano Super installation complete!"
 echo "Next steps:"
-echo "  1. Edit /etc/childwatch/childwatch.env (set SAFECAM_CAMERA_RTSP and your Jetson LAN IP in CHILDWATCH_PUBLIC_URL)."
-echo "  2. Edit /etc/childwatch/ntfy-server.yml (set base-url to http://<jetson-lan-ip>:8090)."
+echo "  1. Edit /etc/childwatch/childwatch.env (set MTX_PATHS_CAM1_SOURCE and your Jetson LAN IP in CHILDWATCH_PUBLIC_URL)."
+echo "  2. Edit /etc/childwatch/ntfy-server.yml (set base-url to https://<jetson-lan-ip>:8443)."
 echo "  3. Set Jetson to 25W/Super + headless multi-user.target:"
-echo "       sudo nvpmodel -m 2 && sudo jetson_clocks"
+echo "       sudo nvpmodel -q  # select the board-specific 25 W mode"
 echo "       sudo systemctl set-default multi-user.target"
 echo "  4. Start all 3 services & run live field verification:"
 echo "       sudo systemctl restart ntfy.service mediamtx.service safecam.service"

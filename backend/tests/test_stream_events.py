@@ -130,8 +130,8 @@ def test_events_fast_path_keyframes_async_mp4_review_and_purge(test_client) -> N
     db = app.state.db
 
     # Populate blurred ring buffer directly and emit a Fast-Path event
-    for idx in range(18):
-        fr = np.full((384, 672, 3), 40 + idx * 5, dtype=np.uint8)
+    for idx in range(6 * worker.config.camera.fps):
+        fr = np.full((384, 672, 3), 40 + idx * 2, dtype=np.uint8)
         worker._blurred_ring.append(fr)
 
     evt = worker._emit_event(
@@ -215,3 +215,154 @@ def test_events_fast_path_keyframes_async_mp4_review_and_purge(test_client) -> N
     assert purged == 1
     assert db.get_event("EVT-20250101-CAM1-9999") is None
     assert db.get_event(evt.event_id) is not None
+
+
+def test_letterbox_crop_and_blur_box_limits() -> None:
+    from backend.app.ai.pipeline import detect_static_black_bar_crop, fit_frame_letterbox
+    from backend.app.ai.privacy_blur import FaceBox, merge_union_boxes
+
+    # Portrait 9:16 frame is pillarboxed inside 672x384 instead of stretched
+    portrait = np.full((1024, 576, 3), 140, dtype=np.uint8)
+    fitted = fit_frame_letterbox(portrait, 672, 384)
+    assert fitted.shape == (384, 672, 3)
+    assert int(fitted[:, :100].max()) == 0
+    assert int(fitted[:, 250:420].mean()) > 100
+
+    # 16:9 frame stays full-bleed with zero padding
+    wide = np.full((720, 1280, 3), 120, dtype=np.uint8)
+    fitted_wide = fit_frame_letterbox(wide, 672, 384)
+    assert fitted_wide.shape == (384, 672, 3)
+    assert int(fitted_wide[:, :20].mean()) > 100
+
+    # Vertical container with static top/bottom black bars crops cleanly to active band
+    boxed = np.zeros((1280, 720, 3), dtype=np.uint8)
+    boxed[430:850, :] = 150
+    y1, y2, x1, x2 = detect_static_black_bar_crop(boxed)
+    assert 425 <= y1 <= 432 and 848 <= y2 <= 855 and x1 == 0 and x2 == 720
+
+    # Slightly overlapping face boxes (IoU ~ 0.3) must NOT balloon into one giant box
+    b1 = FaceBox(100, 100, 200, 200, source="pose_head")
+    b2 = FaceBox(145, 145, 245, 245, source="pose_head")
+    merged = merge_union_boxes([b1, b2])
+    assert len(merged) == 2
+
+
+def test_privacy_toggle_option_a_and_school_mode_lock(test_client, monkeypatch) -> None:
+    client, app, test_dir = test_client
+    worker = app.state.worker
+    video_path = test_dir / "toggle_test.mp4"
+    _make_synthetic_video(video_path)
+    rel_video = str(video_path.relative_to(get_repo_root())).replace("\\", "/")
+
+    # Default telemetry reports anonymize_faces=True
+    with client.websocket_connect("/ws/live") as ws:
+        assert ws.receive_json()["anonymize_faces"] is True
+
+    # Admin (local_user) can toggle live face blur off and back on outside school mode
+    r_off = client.post("/api/v1/stream/privacy", json={"anonymize_faces": False})
+    assert r_off.status_code == 200
+    assert r_off.json()["anonymize_faces"] is False
+
+    r_start = client.post(
+        "/api/v1/stream/start",
+        json={
+            "source_type": "video_file",
+            "source_uri": rel_video,
+            "anonymize_faces": False,
+            "fall_channel_enabled": True,
+        },
+    )
+    assert r_start.status_code == 200
+    with client.websocket_connect("/ws/live") as ws:
+        msg = ws.receive_json()
+        assert msg["anonymize_faces"] is False
+
+    # Re-enable while stream is running
+    r_on = client.post("/api/v1/stream/privacy", json={"anonymize_faces": True})
+    assert r_on.status_code == 200
+    assert r_on.json()["anonymize_faces"] is True
+    client.post("/api/v1/stream/stop")
+
+    # Video file tamper check with check_scene=False tolerates scene changes but rejects black frames
+    bright = np.random.default_rng(7).integers(40, 200, size=(384, 672, 3), dtype=np.uint8)
+    black = np.zeros((384, 672, 3), dtype=np.uint8)
+    assert worker._check_tamper(bright, check_scene=False) is True
+    assert worker._check_tamper(black, check_scene=False) is False
+
+    # RBAC + School Mode (Option A): operator is always 403, while admin with camera_access retains full live control
+    from backend.app.core.access import Account, otp_at
+
+    secret = "A" * 32
+    app.state.access.save(
+        Account(username="admin_school", role="admin", password="school-password-123", totp_secret=secret)
+    )
+    app.state.access.save(
+        Account(username="op_school", role="operator", password="operator-password-123")
+    )
+    login_op = client.post(
+        "/api/v1/auth/login",
+        json={"username": "op_school", "password": "operator-password-123"},
+    )
+    assert login_op.status_code == 200
+    monkeypatch.setenv("CHILDWATCH_SCHOOL_MODE", "1")
+    assert client.post("/api/v1/stream/privacy", json={"anonymize_faces": False}).status_code == 403
+    assert client.post("/api/v1/stream/privacy", json={"show_overlay": True}).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/stream/start",
+            json={
+                "source_type": "rtsp",
+                "source_uri": worker.config.camera.rtsp_local,
+                "anonymize_faces": False,
+                "fall_channel_enabled": True,
+            },
+        ).status_code
+        == 403
+    )
+
+    step = int(time.time() // 30)
+    login_admin = client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin_school", "password": "school-password-123", "otp": otp_at(secret, step)},
+    )
+    assert login_admin.status_code == 200
+    r_admin_off = client.post(
+        "/api/v1/stream/privacy",
+        json={"anonymize_faces": False, "show_overlay": True},
+    )
+    assert r_admin_off.status_code == 200
+    assert r_admin_off.json()["anonymize_faces"] is False
+    assert r_admin_off.json()["show_overlay"] is True
+    r_admin_reset = client.post(
+        "/api/v1/stream/privacy",
+        json={"anonymize_faces": True, "show_overlay": False},
+    )
+    assert r_admin_reset.status_code == 200
+    assert r_admin_reset.json()["anonymize_faces"] is True
+    assert r_admin_reset.json()["show_overlay"] is False
+
+
+def test_behavior_likelihood_bands_and_live_overlay() -> None:
+    from backend.app.ai.dyad_tracker import PersonPose
+    from backend.app.ai.pipeline import compute_behavior_likelihood, draw_live_overlay
+
+    idle = compute_behavior_likelihood(None, "NORMAL", 0, 0.0, 0.52, 0.86)
+    assert idle.dominant == "normal" and idle.normal == 1.0
+
+    playful = compute_behavior_likelihood(0.60, "PLAY_VETOED", 1, 0.82, 0.52, 0.86)
+    assert playful.dominant == "playful" and playful.violence < 0.10
+    assert pytest.approx(playful.violence + playful.possible + playful.playful + playful.normal, abs=1e-3) == 1.0
+
+    possible = compute_behavior_likelihood(0.68, "YELLOW_WATCH", 1, 0.10, 0.52, 0.86)
+    assert possible.dominant == "possible"
+    assert pytest.approx(possible.violence + possible.possible + possible.playful + possible.normal, abs=1e-3) == 1.0
+
+    violence = compute_behavior_likelihood(0.91, "RED_CONFIRMED", 1, 0.0, 0.52, 0.86)
+    assert violence.dominant == "violence" and violence.violence >= 0.70
+    assert pytest.approx(violence.violence + violence.possible + violence.playful + violence.normal, abs=1e-3) == 1.0
+
+    # draw_live_overlay never mutates input frame
+    canvas = np.zeros((384, 672, 3), dtype=np.uint8)
+    person = PersonPose(1, (100.0, 60.0, 200.0, 300.0), np.zeros((17, 3), dtype=np.float32), 0.0)
+    drawn = draw_live_overlay(canvas, [person], [], "NORMAL")
+    assert int(canvas.max()) == 0 and int(drawn.max()) > 0

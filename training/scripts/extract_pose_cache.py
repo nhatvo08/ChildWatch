@@ -32,6 +32,7 @@ os.environ["HF_HOME"] = str(REPO_ROOT / ".cache" / "huggingface")
 os.environ["TORCH_HOME"] = str(REPO_ROOT / ".cache" / "torch")
 
 from backend.app.ai.dyad_tracker import DyadTracker, PersonPose  # noqa: E402
+from backend.app.ai.pipeline import _supports_fast_torch_fp16  # noqa: E402
 
 DATASETS_DIR = REPO_ROOT / "datasets"
 POSE_CACHE_DIR = DATASETS_DIR / "pose_cache"
@@ -145,7 +146,7 @@ def extract_clip_dyad(
         chunk = frames[start : start + batch_size]
         results = yolo_model.predict(
             chunk,
-            imgsz=[INPUT_W, INPUT_H],
+            imgsz=(INPUT_H, INPUT_W),
             half=use_half,
             device=device,
             verbose=False,
@@ -240,20 +241,31 @@ def extract_clip_dyad(
 
 
 def resolve_device(device_arg: str) -> tuple[str, bool]:
+    """Select inference device and enable FP16 only on GPUs with native Tensor Cores."""
     if device_arg == "cpu":
         return "cpu", False
     if torch.cuda.is_available():
-        return "0", True
+        return "0", bool(_supports_fast_torch_fp16())
     return "cpu", False
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Extract YOLO26s-pose DyadTube caches (.npz).")
     parser.add_argument("--manifest", type=str, default=str(DATASETS_DIR / "dataset_manifest.json"))
     parser.add_argument("--weights", type=str, default=str(DEFAULT_WEIGHTS))
     parser.add_argument("--batch-size", type=int, default=12)
     parser.add_argument("--device", type=str, default="auto", choices=("auto", "cuda", "cpu"))
     parser.add_argument("--max-clips", type=int, default=0, help="Optional cap for smoke testing (0=all).")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing .npz cache files instead of skipping.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
 
     manifest_path = Path(args.manifest)
@@ -292,12 +304,13 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
 
     print(
-        f"[POSE CACHE] Starting extraction for {total} clips | device={device} half={use_half} batch={batch_size}"
+        f"[POSE CACHE] Starting extraction for {total} clips | device={device} half={use_half} "
+        f"imgsz=({INPUT_H},{INPUT_W}) batch={batch_size} force={args.force}"
     )
     for idx, clip in enumerate(clips, start=1):
         clip_id = str(clip["clip_id"])
         out_npz = POSE_CACHE_DIR / f"{clip_id}.npz"
-        if out_npz.is_file() and out_npz.stat().st_size > 200:
+        if not args.force and out_npz.is_file() and out_npz.stat().st_size > 200:
             cached_skip += 1
             continue
 
@@ -336,6 +349,9 @@ def main(argv: list[str] | None = None) -> int:
         "extracted_now": extracted,
         "already_cached": cached_skip,
         "pair_hits_now": pair_hits,
+        "imgsz": [INPUT_H, INPUT_W],
+        "use_half": bool(use_half),
+        "force": bool(args.force),
         "cache_dir": str(POSE_CACHE_DIR.relative_to(REPO_ROOT)).replace("\\", "/"),
         "elapsed_sec": round(time.monotonic() - t0, 2),
     }

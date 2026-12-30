@@ -1,5 +1,8 @@
 "use client";
 
+import { useUser } from "@/components/Session";
+import { useLive } from "@/components/LiveProvider";
+import CameraPanel from "./CameraPanel";
 import { useCallback, useEffect, useState } from "react";
 import { Bell, Download, Play, RefreshCw, Square } from "lucide-react";
 import {
@@ -10,7 +13,6 @@ import {
   fetchTrainingJob,
   fetchTrainingJobs,
   fetchTrainingModels,
-  getLiveWsUrl,
   pullTrainingDatasets,
   sendTestNotification,
   startTrainingJob,
@@ -21,7 +23,6 @@ import type {
   ComputeDevice,
   DatasetsListResponse,
   EventReviewSummary,
-  LiveTelemetryFrame,
   ModelsListResponse,
   NotificationStatusResponse,
   TrainingJobStatusResponse,
@@ -92,12 +93,14 @@ function extractBenchmarkRows(
 
 export function TrainingStudio() {
   const [datasetsData, setDatasetsData] = useState<DatasetsListResponse | null>(null);
+  const { capabilities } = useUser();
+  const [available, setCanTrain] = useState(false);
+  const canTrain = available && capabilities?.train;
   const [modelsData, setModelsData] = useState<ModelsListResponse | null>(null);
   const [reviewSummary, setReviewSummary] = useState<EventReviewSummary | null>(null);
   const [notifStatus, setNotifStatus] = useState<NotificationStatusResponse | null>(null);
   const [notifBusy, setNotifBusy] = useState(false);
-  const [telemetry, setTelemetry] = useState<LiveTelemetryFrame | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
+  const { telemetry, connected: wsConnected } = useLive();
 
   const [jobType, setJobType] = useState<TrainingJobType>("train_2a_dyadgcn");
   const [epochs, setEpochs] = useState(30);
@@ -106,8 +109,20 @@ export function TrainingStudio() {
   const [device, setDevice] = useState<ComputeDevice>("auto");
 
   const [activeJob, setActiveJob] = useState<TrainingJobStatusResponse | null>(null);
+  const [fpsHistory, setFpsHistory] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!wsConnected || !telemetry?.stream_running) {
+      setFpsHistory([]);
+      return;
+    }
+    setFpsHistory((prev) => {
+      const next = [...prev, telemetry.fps_actual ?? 0];
+      return next.length > 80 ? next.slice(next.length - 80) : next;
+    });
+  }, [wsConnected, telemetry?.stream_running, telemetry?.timestamp_utc, telemetry?.fps_actual]);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -132,47 +147,6 @@ export function TrainingStudio() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
-
-  useEffect(() => {
-    let active = true;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let ws: WebSocket | null = null;
-
-    const connect = () => {
-      if (!active) return;
-      try {
-        ws = new WebSocket(getLiveWsUrl());
-        ws.onopen = () => {
-          if (active) setWsConnected(true);
-        };
-        ws.onmessage = (ev) => {
-          if (!active) return;
-          try {
-            setTelemetry(JSON.parse(String(ev.data)) as LiveTelemetryFrame);
-          } catch {
-            // ignore
-          }
-        };
-        ws.onclose = () => {
-          if (!active) return;
-          setWsConnected(false);
-          reconnectTimer = setTimeout(connect, 3000);
-        };
-        ws.onerror = () => {
-          ws?.close();
-        };
-      } catch {
-        if (active) setWsConnected(false);
-      }
-    };
-
-    connect();
-    return () => {
-      active = false;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      ws?.close();
-    };
-  }, []);
 
   useEffect(() => {
     if (!activeJob || !["queued", "running"].includes(activeJob.status)) return;
@@ -268,7 +242,7 @@ export function TrainingStudio() {
   return (
     <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border dark:border-graphite-border pb-4">
-        <h1 className="text-xl font-semibold tracking-tight">Training Studio</h1>
+        <h1 className="text-xl font-semibold tracking-tight">Dạy camera</h1>
         <button
           type="button"
           onClick={() => void refreshAll()}
@@ -279,34 +253,96 @@ export function TrainingStudio() {
         </button>
       </header>
 
-      {/* Thanh chỉ số thiết bị gọn */}
-      <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
-          <p className="text-xs text-cream-muted dark:text-graphite-muted">Trạng thái kết nối</p>
-          <p className="text-sm font-semibold mt-1">{wsConnected ? "Đã kết nối" : "Mất kết nối"}</p>
+      <CameraPanel onCapability={setCanTrain} running={wsConnected ? telemetry?.stream_running : undefined} />
+      <details className="space-y-5">
+        <summary className="cursor-pointer font-semibold">Nâng cao · Thiết bị, dữ liệu và huấn luyện</summary>
+      {/* Bảng đồng hồ kỹ thuật thời gian thực (Live Telemetry HUD) */}
+      <section className="space-y-3">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+            <p className="text-xs text-cream-muted dark:text-graphite-muted">FPS thực đo / mục tiêu</p>
+            <p className="text-sm font-semibold mt-1 tabular-nums">
+              {telemetry
+                ? `${telemetry.fps_actual.toFixed(1)} / ${(telemetry.target_fps ?? 12).toFixed(0)} FPS`
+                : "—"}
+            </p>
+            <p className="text-[11px] text-cream-muted dark:text-graphite-muted mt-0.5 tabular-nums">
+              {telemetry ? `Độ trễ: ${(telemetry.frame_latency_ms ?? 0).toFixed(1)} ms/khung` : wsConnected ? "Đã kết nối" : "Mất kết nối"}
+            </p>
+          </div>
+          <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+            <p className="text-xs text-cream-muted dark:text-graphite-muted">Tầng chạy & Quan sát</p>
+            <p className="text-sm font-semibold mt-1 truncate">
+              {telemetry ? telemetry.tier_active : "—"}
+            </p>
+            <p className="text-[11px] text-cream-muted dark:text-graphite-muted mt-0.5 tabular-nums">
+              {telemetry
+                ? `${telemetry.people_count} người · ${telemetry.active_pairs} cặp · ${telemetry.faces_blurred_count ?? 0} mặt che`
+                : "—"}
+            </p>
+          </div>
+          <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+            <p className="text-xs text-cream-muted dark:text-graphite-muted">RAM hệ thống</p>
+            <p className="text-sm font-semibold mt-1 tabular-nums">
+              {telemetry
+                ? `${telemetry.device_health.ram_used_mb} / ${telemetry.device_health.ram_total_mb} MB`
+                : "—"}
+            </p>
+            {telemetry && telemetry.device_health.ram_total_mb > 0 && (
+              <div className="mt-1.5 h-1.5 rounded-full bg-cream-canvas dark:bg-graphite-canvas overflow-hidden">
+                <div
+                  className="h-full bg-cream-ink/70 dark:bg-graphite-ink/70"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((telemetry.device_health.ram_used_mb / telemetry.device_health.ram_total_mb) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
+          </div>
+          <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
+            <p className="text-xs text-cream-muted dark:text-graphite-muted">Nhiệt độ GPU / SoC</p>
+            <p className="text-sm font-semibold mt-1 tabular-nums">
+              {telemetry?.device_health.gpu_temp_c != null
+                ? `${telemetry.device_health.gpu_temp_c.toFixed(1)} °C`
+                : "—"}
+            </p>
+            <p className="text-[11px] text-cream-muted dark:text-graphite-muted mt-0.5 tabular-nums">
+              {telemetry?.behavior_probs
+                ? `Bạo lực ${Math.round(telemetry.behavior_probs.violence * 100)}% · Có KN ${Math.round(telemetry.behavior_probs.possible * 100)}% · Đùa ${Math.round(telemetry.behavior_probs.playful * 100)}%`
+                : wsConnected ? "Đang chờ luồng phát" : "Mất kết nối"}
+            </p>
+          </div>
         </div>
-        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
-          <p className="text-xs text-cream-muted dark:text-graphite-muted">FPS thực đo</p>
-          <p className="text-sm font-semibold mt-1">
-            {telemetry ? telemetry.fps_actual.toFixed(1) : "—"}
-          </p>
-        </div>
-        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
-          <p className="text-xs text-cream-muted dark:text-graphite-muted">RAM</p>
-          <p className="text-sm font-semibold mt-1">
-            {telemetry
-              ? `${telemetry.device_health.ram_used_mb} / ${telemetry.device_health.ram_total_mb} MB`
-              : "—"}
-          </p>
-        </div>
-        <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-3">
-          <p className="text-xs text-cream-muted dark:text-graphite-muted">Nhiệt độ GPU / SoC</p>
-          <p className="text-sm font-semibold mt-1">
-            {telemetry?.device_health.gpu_temp_c != null
-              ? `${telemetry.device_health.gpu_temp_c.toFixed(1)} °C`
-              : "—"}
-          </p>
-        </div>
+        {fpsHistory.length >= 2 && (
+          <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface px-4 py-2.5">
+            <div className="flex items-center justify-between text-[11px] text-cream-muted dark:text-graphite-muted mb-1">
+              <span>Biểu đồ FPS thời gian thực (mốc nét đứt 12 FPS)</span>
+              <span className="tabular-nums">
+                {telemetry?.top_fusion_score != null
+                  ? `Fusion score: ${(telemetry.top_fusion_score * 100).toFixed(1)}%`
+                  : "Chưa có điểm cặp"}
+              </span>
+            </div>
+            <svg viewBox="0 0 320 44" preserveAspectRatio="none" className="w-full h-11 rounded bg-cream-canvas/60 dark:bg-graphite-canvas/60">
+              <line x1="0" y1={44 - (12 / 15) * 40 - 2} x2="320" y2={44 - (12 / 15) * 40 - 2} stroke="currentColor" strokeOpacity="0.25" strokeDasharray="3 3" />
+              <polyline
+                fill="none"
+                stroke="#0284c7"
+                strokeWidth="1.6"
+                points={fpsHistory
+                  .map((v, i) => {
+                    const x = (i / (fpsHistory.length - 1)) * 320;
+                    const y = 44 - Math.min(1, Math.max(0, v / 15)) * 40 - 2;
+                    return `${x.toFixed(1)},${y.toFixed(1)}`;
+                  })
+                  .join(" ")}
+              />
+            </svg>
+          </div>
+        )}
       </section>
 
       {feedback && (
@@ -320,10 +356,11 @@ export function TrainingStudio() {
         <div className="px-4 py-3 border-b border-cream-border dark:border-graphite-border flex items-center justify-between">
           <h2 className="text-sm font-semibold">6 Bộ Dữ Liệu CCTV Sạch</h2>
           <span className="text-xs text-cream-muted dark:text-graphite-muted">
-            {datasetsData?.manifest_present ? "Đã kiểm toán 0% leakage" : "Chưa có manifest"}
+            {datasetsData?.audit_status === "verified" ? "Đã kiểm tra · Không trùng giữa các tập" :
+              datasetsData?.audit_status === "overlap" ? "Có dữ liệu trùng giữa các tập" : "Chưa xác minh"}
           </span>
         </div>
-        <div className="overflow-x-auto">
+        <div tabIndex={0} className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead className="border-b border-cream-border dark:border-graphite-border text-left text-cream-muted dark:text-graphite-muted">
               <tr>
@@ -352,7 +389,7 @@ export function TrainingStudio() {
                   <td className="py-2.5 px-4 text-right">
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !canTrain}
                       onClick={() => void handlePullDataset(ds.id)}
                       className="px-2.5 py-1 rounded-md border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas inline-flex items-center gap-1 disabled:opacity-50"
                     >
@@ -380,8 +417,8 @@ export function TrainingStudio() {
         </div>
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           <div className="md:col-span-4 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Bước</label>
-            <select
+            <label htmlFor="job-Bước" className="block text-xs text-cream-muted dark:text-graphite-muted">Bước</label>
+            <select id="job-Bước"
               value={jobType}
               disabled={isJobActive}
               onChange={(e) => handleSelectJobType(e.target.value as TrainingJobType)}
@@ -395,8 +432,8 @@ export function TrainingStudio() {
             </select>
           </div>
           <div className="md:col-span-2 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Epochs</label>
-            <input
+            <label htmlFor="job-Epochs" className="block text-xs text-cream-muted dark:text-graphite-muted">Epochs</label>
+            <input id="job-Epochs"
               type="number"
               min={1}
               max={200}
@@ -407,8 +444,8 @@ export function TrainingStudio() {
             />
           </div>
           <div className="md:col-span-2 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Batch</label>
-            <input
+            <label htmlFor="job-Batch" className="block text-xs text-cream-muted dark:text-graphite-muted">Batch</label>
+            <input id="job-Batch"
               type="number"
               min={1}
               max={128}
@@ -419,8 +456,8 @@ export function TrainingStudio() {
             />
           </div>
           <div className="md:col-span-2 space-y-1">
-            <label className="block text-xs text-cream-muted dark:text-graphite-muted">Device</label>
-            <select
+            <label htmlFor="job-Device" className="block text-xs text-cream-muted dark:text-graphite-muted">Device</label>
+            <select id="job-Device"
               value={device}
               disabled={isJobActive}
               onChange={(e) => setDevice(e.target.value as ComputeDevice)}
@@ -434,7 +471,7 @@ export function TrainingStudio() {
           <div className="md:col-span-2 flex gap-2">
             <button
               type="button"
-              disabled={busy || isJobActive}
+              disabled={busy || isJobActive || !canTrain}
               onClick={() => void handleStartJob()}
               className="flex-1 h-9 rounded-lg bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas text-xs font-medium inline-flex items-center justify-center gap-1 disabled:opacity-50"
             >
@@ -470,7 +507,7 @@ export function TrainingStudio() {
             </div>
 
             {activeJob.epoch_metrics.length > 0 && (
-              <div className="overflow-x-auto">
+              <div tabIndex={0} className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="text-left text-cream-muted dark:text-graphite-muted border-b border-cream-border dark:border-graphite-border">
                     <tr>
@@ -500,7 +537,7 @@ export function TrainingStudio() {
               </div>
             )}
 
-            <pre className="rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas p-3 text-[11px] max-h-40 overflow-y-auto whitespace-pre-wrap">
+            <pre tabIndex={0} className="rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas p-3 text-[11px] max-h-40 overflow-y-auto whitespace-pre-wrap">
               {activeJob.tail_logs.slice(-20).join("\n") || "Chưa có log."}
             </pre>
           </div>
@@ -518,11 +555,12 @@ export function TrainingStudio() {
               Chưa có số liệu đo
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div tabIndex={0} className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="border-b border-cream-border dark:border-graphite-border text-left text-cream-muted dark:text-graphite-muted">
                   <tr>
                     <th className="py-2.5 px-4">Tập / Nhánh</th>
+                    <th className="py-2.5 px-3 text-right">Dương / Âm</th>
                     <th className="py-2.5 px-3 text-right">F1</th>
                     <th className="py-2.5 px-3 text-right">Precision</th>
                     <th className="py-2.5 px-3 text-right">Recall</th>
@@ -534,18 +572,23 @@ export function TrainingStudio() {
                 <tbody className="divide-y divide-cream-border dark:divide-graphite-border">
                   {benchmarkRows.map(({ name, metrics }) => {
                     const cm = metrics.confusion_matrix;
-                    const cmText =
-                      Array.isArray(cm) && cm.length === 2
-                        ? `[${cm[0]?.join(",")} / ${cm[1]?.join(",")}]`
-                        : "—";
+                    const valid = Array.isArray(cm) && cm.length === 2 && cm.every(row =>
+                      Array.isArray(row) && row.length === 2 && row.every(n => Number.isSafeInteger(n) && n >= 0));
+                    const neg = valid ? cm![0][0] + cm![0][1] : 0;
+                    const pos = valid ? cm![1][0] + cm![1][1] : 0;
+                    const predicted = valid ? cm![0][1] + cm![1][1] : 0;
+                    const available = valid && (metrics.samples == null || metrics.samples === pos + neg);
+                    const missing = "Không đủ dữ liệu";
+                    const cmText = valid ? "[" + cm![0].join(",") + " / " + cm![1].join(",") + "]" : "—";
                     return (
                       <tr key={name}>
                         <td className="py-2.5 px-4 font-medium">{name}</td>
-                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.f1)}</td>
-                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.precision)}</td>
-                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.recall)}</td>
-                        <td className="py-2.5 px-3 text-right">{fmtPct(metrics.fpr)}</td>
-                        <td className="py-2.5 px-3 text-right">{fmtNum(metrics.roc_auc)}</td>
+                        <td className="py-2.5 px-3 text-right">{available ? pos + " / " + neg : "—"}</td>
+                        <td className="py-2.5 px-3 text-right">{available && pos + predicted > 0 ? fmtPct(metrics.f1) : missing}</td>
+                        <td className="py-2.5 px-3 text-right">{available && predicted > 0 ? fmtPct(metrics.precision) : missing}</td>
+                        <td className="py-2.5 px-3 text-right">{available && pos > 0 ? fmtPct(metrics.recall) : missing}</td>
+                        <td className="py-2.5 px-3 text-right">{available && neg > 0 ? fmtPct(metrics.fpr) : missing}</td>
+                        <td className="py-2.5 px-3 text-right">{available && pos > 0 && neg > 0 ? fmtNum(metrics.roc_auc) : missing}</td>
                         <td className="py-2.5 px-4 text-right font-mono">{cmText}</td>
                       </tr>
                     );
@@ -562,6 +605,10 @@ export function TrainingStudio() {
             <span className="text-xs text-cream-muted dark:text-graphite-muted">
               Active: {modelsData?.active_model_id ?? "—"}
             </span>
+          </div>
+          <div className="flex gap-2 px-3 py-2 flex-wrap">
+            {[["dual_stream_onnx","Bộ nhận diện đầy đủ"],["pose_fallback","Thử tư thế"],["motion_fallback","Thử chuyển động"]].map(([id,label])=>
+              <button key={id} className="cw-button" disabled={busy||telemetry?.stream_running||id===modelsData?.active_model_id||(!canTrain&&id!=="dual_stream_onnx")} onClick={()=>handleActivateModel(id)}>{label}</button>)}
           </div>
           {!modelsData || modelsData.models.length === 0 ? (
             <div className="py-12 text-center text-sm text-cream-muted dark:text-graphite-muted">
@@ -580,14 +627,7 @@ export function TrainingStudio() {
                       {m.kind.toUpperCase()} · {fmtBytes(m.size_bytes)}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy || m.active}
-                    onClick={() => void handleActivateModel(m.model_id)}
-                    className="px-2.5 py-1 rounded-md border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas font-medium shrink-0 disabled:opacity-50"
-                  >
-                    {m.active ? "Đang chạy" : "Kích hoạt"}
-                  </button>
+                  <span className="cw-muted">Thành phần</span>
                 </div>
               ))}
             </div>
@@ -602,7 +642,7 @@ export function TrainingStudio() {
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-cream-muted dark:text-graphite-muted">
             <span>
-              ntfy LAN: <strong>{notifStatus?.channels.ntfy ? "Đã bật" : "Chưa cấu hình"}</strong>
+              ntfy LAN · <strong>{notifStatus?.channels.ntfy ? "Đã cấu hình" : "Chưa cấu hình"}</strong>
             </span>
             <span>·</span>
             <span>
@@ -618,7 +658,7 @@ export function TrainingStudio() {
             </span>
           </div>
         </div>
-        <button
+        {capabilities?.test_notification ? <button
           type="button"
           disabled={notifBusy || !notifStatus || notifStatus.enabled_count === 0}
           onClick={async () => {
@@ -644,8 +684,9 @@ export function TrainingStudio() {
         >
           <Bell className="w-3.5 h-3.5" />
           <span>{notifBusy ? "Đang gửi..." : "Gửi tin nhắn thử"}</span>
-        </button>
+        </button> : <p className="cw-muted">Kỹ thuật viên có thể thử kênh nội bộ bằng tin văn bản riêng. Chế độ im lặng chỉ gửi sự cố thiết bị.</p>}
       </section>
+      </details>
     </div>
   );
 }

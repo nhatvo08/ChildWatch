@@ -18,7 +18,6 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 import psutil
 
@@ -82,7 +81,20 @@ class TrainingJobRunner:
         self._jobs: dict[str, _JobState] = {}
 
     def _build_env(self) -> dict[str, str]:
-        env = os.environ.copy()
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(
+                (
+                    "CHILDWATCH_ADMIN_",
+                    "CHILDWATCH_NTFY_",
+                    "CHILDWATCH_TELEGRAM_",
+                    "CHILDWATCH_AUTH_",
+                    "CHILDWATCH_WEBHOOK_",
+                    "MTX_PATHS_",
+                )
+            )
+        }
         cache = self.repo_root / ".cache"
         env["HF_HOME"] = str(cache / "huggingface")
         env["TORCH_HOME"] = str(cache / "torch")

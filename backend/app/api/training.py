@@ -11,7 +11,9 @@ Routes (API_CONTRACT.md endpoints 10-15):
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -117,6 +119,51 @@ def _collect_local_models(paths: RuntimePaths, active_model_id: str | None) -> l
     return artifacts
 
 
+def audit_status(manifest: dict[str, Any]) -> str:
+    """Recheck the recorded split identifiers, without decoding or scoring any clips."""
+    audit = manifest.get("leakage_audit")
+    clips = manifest.get("clips")
+    if manifest.get("schema_version") != "2.0" or not isinstance(audit, dict) or not isinstance(clips, list):
+        return "unknown"
+    keys = ("train_val_stem", "train_test_stem", "val_test_stem", "train_test_sha256",
+            "val_test_sha256", "total_leakage")
+    if any(type(audit.get(k)) is not int or audit[k] < 0 for k in keys):
+        return "unknown"
+    if any(audit[k] for k in keys):
+        return "overlap"
+    counts = {s: 0 for s in ("train", "val", "locked_test")}
+    seen = {}
+    locked = []
+    try:
+        for clip in clips:
+            split = clip["split"]
+            if split in ("fall_calib", "cross_test"):
+                continue
+            if split not in counts or not re.fullmatch("[0-9a-f]{64}", clip["sha256"]):
+                return "unknown"
+            counts[split] += 1
+            for field in ("source_stem", "sha256"):
+                value = clip[field]
+                if not isinstance(value, str) or not value.strip():
+                    return "unknown"
+                if seen.setdefault((field, value), split) != split:
+                    return "overlap"
+            if split == "locked_test":
+                locked.append((clip["relative_path"], clip["sha256"], clip["label"]))
+        if any(not n or manifest["split_counts"][s]["total"] != n for s, n in counts.items()):
+            return "unknown"
+        digest = hashlib.sha256()
+        for rel, sha, label in sorted(locked):
+            digest.update(f"{rel}|{sha}|{label}\n".encode())
+        return "verified" if digest.hexdigest() == manifest.get("locked_test_sha256") else "unknown"
+    except (KeyError, TypeError, ValueError):
+        return "unknown"
+
+
+def _count(value: Any) -> int:
+    return value if type(value) is int and value >= 0 else 0
+
+
 @router.get("/datasets", response_model=DatasetsListResponse)
 async def list_datasets(request: Request) -> DatasetsListResponse:
     paths = _paths(request)
@@ -127,29 +174,37 @@ async def list_datasets(request: Request) -> DatasetsListResponse:
     manifest_present = False
     if manifest_path.is_file():
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            manifest_present = True
-        except json.JSONDecodeError:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest = loaded
+                manifest_present = True
+        except (ValueError, OSError):
             manifest = {}
 
     dl_status: dict[str, Any] = {}
     if download_status_path.is_file():
         try:
-            dl_status = json.loads(download_status_path.read_text(encoding="utf-8")).get("datasets", {})
-        except json.JSONDecodeError:
+            raw = json.loads(download_status_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("datasets"), dict):
+                dl_status = raw["datasets"]
+        except (ValueError, OSError):
             dl_status = {}
 
-    per_ds = manifest.get("audit_stats", {}).get("per_dataset", {})
+    audit = audit_status(manifest)
+    stats = manifest.get("audit_stats")
+    per_ds = stats.get("per_dataset") if isinstance(stats, dict) else None
+    if not isinstance(per_ds, dict):
+        per_ds = {}
     results: list[DatasetInfo] = []
     for item in CLEAN_CCTV_CATALOG:
         ds_id = item["id"]
-        ds_audit = per_ds.get(ds_id, {})
-        ds_dl = dl_status.get(ds_id, {})
-        splits_raw = ds_audit.get("splits", {})
-        kept = int(ds_audit.get("kept", ds_dl.get("video_count", 0)))
+        ds_audit = per_ds.get(ds_id) if isinstance(per_ds.get(ds_id), dict) else {}
+        ds_dl = dl_status.get(ds_id) if isinstance(dl_status.get(ds_id), dict) else {}
+        splits_raw = ds_audit.get("splits") if isinstance(ds_audit.get("splits"), dict) else {}
+        kept = _count(ds_audit.get("kept", ds_dl.get("video_count")))
 
         if kept > 0 and manifest_present:
-            status_str = "audited_ready"
+            status_str = "audited_ready" if audit == "verified" else "downloaded_unaudited"
         elif ds_dl.get("status"):
             status_str = str(ds_dl["status"])
         elif (paths.datasets_dir / ds_id).is_dir() and any((paths.datasets_dir / ds_id).iterdir()):
@@ -166,11 +221,11 @@ async def list_datasets(request: Request) -> DatasetsListResponse:
                 status=status_str,
                 clip_count=kept,
                 splits=DatasetSplitCounts(
-                    train=int(splits_raw.get("train", 0)),
-                    val=int(splits_raw.get("val", 0)),
-                    locked_test=int(splits_raw.get("locked_test", 0)),
-                    cross_test=int(splits_raw.get("cross_test", 0)),
-                    fall_calib=int(splits_raw.get("fall_calib", 0)),
+                    train=_count(splits_raw.get("train")),
+                    val=_count(splits_raw.get("val")),
+                    locked_test=_count(splits_raw.get("locked_test")),
+                    cross_test=_count(splits_raw.get("cross_test")),
+                    fall_calib=_count(splits_raw.get("fall_calib")),
                 ),
             )
         )
@@ -178,7 +233,8 @@ async def list_datasets(request: Request) -> DatasetsListResponse:
     return DatasetsListResponse(
         datasets=results,
         manifest_present=manifest_present,
-        locked_test_sha256=manifest.get("locked_test_sha256"),
+        audit_status=audit,
+        locked_test_sha256=manifest.get("locked_test_sha256") if isinstance(manifest.get("locked_test_sha256"), str) else None,
     )
 
 
@@ -290,16 +346,16 @@ async def activate_model(
     payload: ModelActivateRequest,
     request: Request,
 ) -> ModelActivateResponse:
-    paths = _paths(request)
     worker = request.app.state.worker
-    available = _collect_local_models(paths, worker.backend.active_model_id)
-    allowed_ids = {m.model_id for m in available} | {"dual_stream_onnx", "pose_fallback", "motion_fallback"}
+    allowed_ids = {"dual_stream_onnx", "pose_fallback", "motion_fallback"}
     if payload.model_id not in allowed_ids:
         raise HTTPException(status_code=404, detail="Requested model_id not found on disk.")
 
     reloaded, message = worker.activate_model(payload.model_id)
+    if not reloaded:
+        raise HTTPException(409, message)
     return ModelActivateResponse(
-        active_model_id=payload.model_id,
+        active_model_id=worker.backend.active_model_id,
         reloaded=reloaded,
         message=message,
     )

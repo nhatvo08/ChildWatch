@@ -17,19 +17,20 @@ AlertLevel = Literal[
     "PLAY_VETOED",
 ]
 
-EventKind = Literal["fight", "bullying_corner", "fall", "tamper"]
+EventKind = Literal["fight", "bullying_corner", "fall", "tamper", "restricted_entry"]
 
 StreamSourceType = Literal["rtsp", "webcam", "video_file"]
 
 ReviewState = Literal[
     "pending",
-    "confirmed_violence",
+    "confirmed_violence", "confirmed_entry",
     "playful",
     "false_positive",
     "acknowledged",
+    "uncertain",
 ]
 
-ClipState = Literal["building_async", "ready", "failed", "purged"]
+ClipState = Literal["building_async", "ready", "partial", "failed", "purged"]
 
 TrainingJobType = Literal[
     "download_dataset",
@@ -43,6 +44,18 @@ TrainingJobType = Literal[
 JobStatus = Literal["queued", "running", "completed", "failed", "stopped"]
 
 ComputeDevice = Literal["auto", "cuda", "cpu"]
+
+SceneState = Literal[
+    "idle",
+    "hibernate",
+    "monitoring",
+    "watching_pairs",
+    "verifying_behavior",
+    "alerting",
+    "signal_warning",
+]
+
+FrameFitMode = Literal["native_16_9", "letterbox", "cropped_16_9"]
 
 
 # ---------------------------------------------------------------------------
@@ -62,7 +75,7 @@ class EventTimestamps(BaseModel):
 
     onset_utc: str
     sent_utc: str
-    ntp_offset_ms: int = 0
+    ntp_offset_ms: int | None = None
 
 
 class EventReview(BaseModel):
@@ -73,6 +86,14 @@ class EventReview(BaseModel):
     review_state: ReviewState = "pending"
     training_label: str | None = None
     note: str = ""
+    ack_by: str | None = None
+    ack_at_utc: str | None = None
+    reviewed_by: str | None = None
+    reviewed_at_utc: str | None = None
+    verified_kind: EventKind | None = None
+    overdue: bool = False
+    escalated: bool = False
+    related_by: str | None = None
 
 
 class EventPrivacy(BaseModel):
@@ -83,7 +104,24 @@ class EventPrivacy(BaseModel):
     keyframes: list[str] = Field(default_factory=list)
     clip_state: ClipState = "building_async"
     clip_url: str | None = None
+    clip_duration_sec: float | None = None
+    protected_media: bool = False
+    clip_policy: Literal["legacy_6", "violence_8_7"] = "legacy_6"
+    clip_before_sec: float | None = None
+    clip_after_sec: float | None = None
+    clip_start_utc: str | None = None
+    clip_end_utc: str | None = None
+    clip_gaps_sec: list[tuple[float, float]] = Field(default_factory=list)
+    clip_reason: str | None = None
     auto_purge_days: int = 30
+
+
+class ZoneVisit(BaseModel):
+    id: str
+    name: str
+    count: int = Field(ge=0)
+    unknown_entry: bool
+    exited_utc: str | None = None
 
 
 class EventRecord(BaseModel):
@@ -95,6 +133,8 @@ class EventRecord(BaseModel):
     device_id: str
     camera_id: str
     zone_type: str
+    zone: ZoneVisit | None = None
+    linked_ids: list[str] = Field(default_factory=list)
     level: AlertLevel
     event_kind: EventKind
     message: str
@@ -103,6 +143,11 @@ class EventRecord(BaseModel):
     review: EventReview
     privacy: EventPrivacy
     model_version: str = "safecam-a-1.0.0"
+    shadow_mode: bool = False
+    is_demo: bool = False
+    origin: Literal["camera", "manual"] = "camera"
+    environment: str = "default"
+    learning_hint: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +163,18 @@ class DeviceHealth(BaseModel):
     uptime_sec: int = Field(ge=0)
 
 
+class BehaviorLikelihood(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    violence: float = Field(ge=0.0, le=1.0)
+    possible: float = Field(ge=0.0, le=1.0)
+    playful: float = Field(ge=0.0, le=1.0)
+    normal: float = Field(ge=0.0, le=1.0)
+    yellow_threshold: float = Field(ge=0.0, le=1.0)
+    red_threshold: float = Field(ge=0.0, le=1.0)
+    dominant: Literal["normal", "playful", "possible", "violence"] = "normal"
+
+
 class LiveTelemetryFrame(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -125,13 +182,27 @@ class LiveTelemetryFrame(BaseModel):
     stream_running: bool
     source_type: StreamSourceType | None = None
     fps_actual: float = Field(ge=0.0)
+    target_fps: float = Field(default=12.0, ge=0.0)
+    frame_latency_ms: float = Field(default=0.0, ge=0.0)
     tier_active: str
     alert_level: AlertLevel
+    scene_state: SceneState = "idle"
     people_count: int = Field(ge=0)
     active_pairs: int = Field(ge=0)
+    faces_blurred_count: int = Field(default=0, ge=0)
+    motion_level: float = Field(default=0.0, ge=0.0, le=1.0)
+    top_fusion_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    behavior_probs: BehaviorLikelihood | None = None
+    source_position_sec: float | None = Field(default=None, ge=0.0)
+    source_duration_sec: float | None = Field(default=None, ge=0.0)
+    frame_fit_mode: FrameFitMode = "native_16_9"
     tamper_ok: bool = True
+    anonymize_faces: bool = True
+    show_overlay: bool = False
     device_health: DeviceHealth
     latest_event: EventRecord | None = None
+    shadow_mode: bool = False
+    last_frame_utc: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +233,21 @@ class StreamStopResponse(BaseModel):
     stopped_at_utc: str
 
 
+class StreamPrivacyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    anonymize_faces: bool | None = None
+    show_overlay: bool | None = None
+
+
+class StreamPrivacyResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    anonymize_faces: bool
+    show_overlay: bool = False
+    stream_running: bool
+
+
 class SampleClipInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -182,11 +268,14 @@ class EventReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     review_state: Literal[
-        "confirmed_violence",
+        "confirmed_violence", "confirmed_entry",
         "playful",
         "false_positive",
         "acknowledged",
+        "uncertain",
     ]
+    verified_kind: Literal["fight", "bullying_corner", "fall"] | None = None
+    related: bool = False
     note: str = Field(default="", max_length=500)
 
 
@@ -220,6 +309,7 @@ class DatasetsListResponse(BaseModel):
 
     datasets: list[DatasetInfo]
     manifest_present: bool = False
+    audit_status: Literal["verified", "overlap", "unknown"] = "unknown"
     locked_test_sha256: str | None = None
 
 

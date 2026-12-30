@@ -50,7 +50,7 @@ ALL_PRESETS: tuple[str, ...] = (
 )
 
 STEM_SUFFIX_RE = re.compile(
-    r"(?:[_-]?(?:clip|part|seg|segment|cam|camera|view|aug|copy|v)\d+|[_-]\d{1,2}|\(\d+\))$",
+    r"(?:[_-]?(?:clip|part|seg|segment|cam|camera|view|aug|copy|v)\d+|[_-]\d+|\(\d+\))$",
     flags=re.IGNORECASE,
 )
 
@@ -70,18 +70,29 @@ def compute_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def normalize_source_stem(dataset_id: str, label_int: int, path: Path) -> str:
-    """Group clips from the same source video/camera together to prevent split leakage."""
+def _extract_base_stem(path: Path) -> str:
+    """Strip clip/camera/numeric suffixes to recover the normalized source stem."""
     stem = path.stem.strip().lower()
-    # Iteratively strip clip/cam suffixes like _1, _cam2, _part01
     prev = ""
     cur = stem
     while cur != prev:
         prev = cur
         cur = STEM_SUFFIX_RE.sub("", cur).strip("_- ")
-    # Also remove camera index token like "cam1" / "cam2" inside stem
+    # Also collapse camera index tokens like "cam1" / "cam2" inside stem
     cur = re.sub(r"cam[12]", "cam", cur)
-    return f"{dataset_id}:{label_int}:{cur or stem}"
+    return cur or stem
+
+
+def normalize_source_stem(dataset_id: str, label_int: int, path: Path) -> str:
+    """Group clips from the same source video/camera together to prevent split leakage."""
+    base = _extract_base_stem(path)
+    if dataset_id == "rwf2000":
+        # RWF-2000 extracts Fight and NonFight clips from the same YouTube video:
+        # omit label_int so segments from one source video always share one split.
+        return f"{dataset_id}:{base}"
+    # Keep label_int for datasets like AIRTLab where numeric IDs repeat across labels
+    # while still grouping cam1/cam2 of the same recorded scene together.
+    return f"{dataset_id}:{label_int}:{base}"
 
 
 def infer_label(dataset_id: str, path: Path) -> tuple[int, str] | None:
@@ -269,15 +280,31 @@ def stratified_group_split(
                 rec["split"] = split
 
 
+def _rwf2000_labelfree_key(rec: dict[str, Any]) -> str:
+    """Derive a label-free source key for an rwf2000 record to audit cross-label leakage."""
+    rel_path = rec.get("relative_path")
+    if rel_path:
+        return f"rwf2000:{_extract_base_stem(Path(str(rel_path)))}"
+    raw_stem = str(rec.get("source_stem", "")).strip().lower()
+    stripped = re.sub(r"^rwf2000:[01]:", "rwf2000:", raw_stem)
+    if stripped.startswith("rwf2000:"):
+        base_part = stripped[len("rwf2000:") :]
+        return f"rwf2000:{_extract_base_stem(Path(base_part))}"
+    return f"rwf2000:{_extract_base_stem(Path(raw_stem))}"
+
+
 def verify_zero_leakage(records: list[dict[str, Any]]) -> dict[str, int]:
-    """Assert 0 overlap in source_stem and sha256 between train, val, and locked_test."""
+    """Assert 0 overlap in source_stem, sha256, and label-free rwf2000 stems across splits."""
     by_split_stems: dict[str, set[str]] = defaultdict(set)
     by_split_sha: dict[str, set[str]] = defaultdict(set)
+    rwf_labelfree: dict[str, set[str]] = defaultdict(set)
     for rec in records:
         sp = rec["split"]
         if sp in ("train", "val", "locked_test"):
             by_split_stems[sp].add(rec["source_stem"])
             by_split_sha[sp].add(rec["sha256"])
+            if rec.get("dataset_id") == "rwf2000":
+                rwf_labelfree[sp].add(_rwf2000_labelfree_key(rec))
 
     overlaps = {
         "train_val_stem": len(by_split_stems["train"] & by_split_stems["val"]),
@@ -285,6 +312,9 @@ def verify_zero_leakage(records: list[dict[str, Any]]) -> dict[str, int]:
         "val_test_stem": len(by_split_stems["val"] & by_split_stems["locked_test"]),
         "train_test_sha256": len(by_split_sha["train"] & by_split_sha["locked_test"]),
         "val_test_sha256": len(by_split_sha["val"] & by_split_sha["locked_test"]),
+        "rwf2000_train_val_labelfree": len(rwf_labelfree["train"] & rwf_labelfree["val"]),
+        "rwf2000_train_test_labelfree": len(rwf_labelfree["train"] & rwf_labelfree["locked_test"]),
+        "rwf2000_val_test_labelfree": len(rwf_labelfree["val"] & rwf_labelfree["locked_test"]),
     }
     total_leak = sum(overlaps.values())
     if total_leak != 0:

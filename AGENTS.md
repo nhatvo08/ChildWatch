@@ -7,7 +7,7 @@ Tài liệu này quy định phân công trách nhiệm và cổng kiểm duyệ
 Trước khi thực hiện bất kỳ thao tác ghi file nào, mọi Agent phải:
 1. Chạy hoặc đọc đầu ra của `.agents/scripts/session_brief.py`.
 2. Đọc `GEMINI.md`, `docs/PROJECT_STATE.md` và `docs/API_CONTRACT.md`.
-3. Kiểm tra đúng phạm vi file được giao trong Prompt tương ứng (`docs/ANTIGRAVITY_HANDOFF.md`).
+3. Kiểm tra đúng phạm vi file và trạng thái EPIC hiện tại trong `docs/project_manifest.json` / `docs/PROJECT_STATE.md`.
 
 ## 2. Năm Công Việc Bắt Buộc Do `neon high` Trực Tiếp Thực Hiện
 

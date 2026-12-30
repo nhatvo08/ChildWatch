@@ -2,6 +2,28 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer components {
+  .cw-page { @apply mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6 sm:py-6; }
+  .cw-header { @apply flex flex-wrap items-center justify-between gap-3 border-b border-cream-border pb-4 dark:border-graphite-border; }
+  .cw-title { @apply text-xl font-semibold tracking-tight; }
+  .cw-card { @apply min-w-0 rounded-xl border border-cream-border bg-cream-surface dark:border-graphite-border dark:bg-graphite-surface; }
+  .cw-muted { @apply text-xs leading-5 text-cream-muted dark:text-graphite-muted; }
+  .cw-field { @apply flex min-w-0 flex-col gap-1.5 text-xs font-medium; }
+  .cw-input { @apply min-h-10 min-w-0 w-full rounded-lg border border-cream-border bg-cream-canvas px-3 py-2 text-sm font-normal text-cream-ink disabled:opacity-60 dark:border-graphite-border dark:bg-graphite-canvas dark:text-graphite-ink; }
+  .cw-button, .cw-primary { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
+  .cw-button { @apply border-cream-border bg-cream-surface enabled:hover:bg-cream-canvas dark:border-graphite-border dark:bg-graphite-surface dark:enabled:hover:bg-graphite-canvas; }
+  .cw-primary { @apply border-transparent bg-cream-ink text-cream-surface hover:opacity-90 dark:bg-graphite-ink dark:text-graphite-canvas; }
+  .cw-error { @apply rounded-lg border border-rose-700/30 bg-rose-50 px-3 py-2 text-sm text-rose-900 dark:bg-rose-950/40 dark:text-rose-200; }
+  .cw-info { @apply rounded-lg border border-emerald-700/30 bg-emerald-50 px-3 py-2 text-sm text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200; }
+  .cw-warning { @apply rounded-lg border border-amber-700/30 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200; }
+  .cw-table { @apply w-full text-left text-sm tabular-nums; }
+  .cw-table th { @apply text-xs font-medium text-cream-muted dark:text-graphite-muted; }
+  .cw-table th, .cw-table td { @apply px-3 py-3; }
+  .cw-table tbody tr { @apply border-t border-cream-border dark:border-graphite-border hover:bg-cream-canvas/60 dark:hover:bg-graphite-canvas/60; }
+  .cw-badge { @apply inline-flex rounded-full border px-2 py-1 text-xs font-medium; }
+  .cw-modal { @apply w-[calc(100%-1.5rem)] max-h-[92dvh] max-w-3xl space-y-4 overflow-y-auto rounded-xl border border-cream-border bg-cream-surface p-4 text-cream-ink backdrop:bg-black/60 sm:p-5 dark:border-graphite-border dark:bg-graphite-surface dark:text-graphite-ink; }
+}
+
 :root {
   color-scheme: light;
 }

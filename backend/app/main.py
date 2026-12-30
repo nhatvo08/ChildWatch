@@ -8,8 +8,8 @@ at '/' so Jetson Orin Nano serves the full Web App on port 8000 without Node.js.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -30,6 +30,9 @@ from backend.app.core.config import (
     get_settings,
     resolve_safe_path,
 )
+from fastapi.exceptions import RequestValidationError
+from backend.app.api import operations, camera
+from backend.app.core import access, delivery
 from backend.app.core.db import EventDatabase
 from backend.app.core.job_runner import TrainingJobRunner
 from backend.app.core.notifier import AlertNotifier
@@ -64,8 +67,13 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
     """Create and configure the ChildWatch FastAPI application."""
     started_at = time.monotonic()
     config, paths, zone_mask = get_settings()
+    config = config.model_copy(deep=True)
 
-    db_path = paths.events_db_path if db_path_override is None else resolve_safe_path(db_path_override, paths.repo_root)
+    db_path = (
+        paths.events_db_path
+        if db_path_override is None
+        else resolve_safe_path(db_path_override, paths.repo_root)
+    )
     media_root = db_path.parent / "events"
     db = EventDatabase(db_path=db_path, media_root=media_root)
     notifier = AlertNotifier()
@@ -82,14 +90,29 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
         while True:
             await asyncio.sleep(6 * 3600)
             try:
-                db.purge_expired(days=config.privacy.auto_purge_days)
+                await asyncio.to_thread(db.purge_expired, days=config.privacy.auto_purge_days)
+            except Exception:
+                pass
+
+    def _send_disk_warning(message: str) -> None:
+        delivery.deliver("tech", message, "")
+
+    async def _periodic_disk_guard_loop() -> None:
+        while True:
+            await asyncio.sleep(15 * 60)
+            try:
+                await asyncio.to_thread(db.guard_disk_space, alert_callback=_send_disk_warning)
             except Exception:
                 pass
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         db.purge_expired(days=config.privacy.auto_purge_days)
+        db.guard_disk_space(alert_callback=_send_disk_warning)
+        monitor_task = asyncio.create_task(camera.monitor(_app.state))
+        relay_task = asyncio.create_task(delivery.relay(db, config))
         purge_task = asyncio.create_task(_periodic_purge_loop())
+        disk_guard_task = asyncio.create_task(_periodic_disk_guard_loop())
 
         if os.environ.get("CHILDWATCH_AUTOSTART_CAMERA", "").strip().lower() in ("1", "true", "yes"):
             src_type = os.environ.get("CHILDWATCH_AUTOSTART_SOURCE_TYPE", "rtsp").strip().lower()
@@ -103,10 +126,15 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
                         fall_channel_enabled=config.pipeline.channels.fall_rule_F,
                     )
                 except Exception:
-                    pass
+                    if worker.backend.native:
+                        raise RuntimeError("Unable to start configured Jetson camera") from None
         try:
             yield
         finally:
+            monitor_task.cancel()
+            relay_task.cancel()
+            disk_guard_task.cancel()
+            await asyncio.gather(relay_task, monitor_task, disk_guard_task, return_exceptions=True)
             purge_task.cancel()
             try:
                 await purge_task
@@ -114,6 +142,7 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
                 pass
             worker.stop()
             job_runner.stop_all()
+            worker.backend.close()
 
     app = FastAPI(
         title="ChildWatch (SafeCam AI — Full Config A)",
@@ -139,29 +168,28 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
     app.state.paths = paths
     app.state.zone_mask = zone_mask
     app.state.db = db
+    app.state.access = access.Access(db)
     app.state.notifier = notifier
     app.state.worker = worker
+    camera.initialize(app.state)
     app.state.job_runner = job_runner
     app.state.started_at = started_at
     app.state.frontend_out_mounted = False
 
     @app.middleware("http")
     async def apply_security_headers_and_optional_auth(request: Request, call_next: Any) -> Response:
-        expected_token = os.environ.get("CHILDWATCH_AUTH_TOKEN", "").strip()
-        if expected_token and request.url.path.startswith("/api/"):
-            auth_header = request.headers.get("Authorization", "")
-            bearer = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
-            query_token = request.query_params.get("token", "").strip()
-            provided = bearer or query_token
-            if not provided or not hmac.compare_digest(provided, expected_token):
-                return JSONResponse(status_code=401, content={"detail": "Unauthorized."})
-
-        response = await call_next(request)
+        response = await access.guard(request, call_next)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "microphone=(), geolocation=()")
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError):
+        return JSONResponse({"detail": "Dữ liệu gửi lên không hợp lệ."}, status_code=422)
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
@@ -176,6 +204,9 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
         models = _inspect_model_artifacts(config, paths)
         ready_onnx = all(item["onnx"] for item in models.values())
         ready_trt = all(item["trt"] for item in models.values())
+        evidence = {k: session.evidence() for k, session in worker.backend.native.items()}
+        verified = sorted(k for k, item in evidence.items()
+                          if item["successful_runs"] and item["fp16_layers"] and not item["errors"])
         return {
             "status": "ok",
             "version": APP_VERSION,
@@ -189,6 +220,23 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
             "tier2b_videomae_small_enabled": config.pipeline.tier2b_videomae_small_enabled,
             "pipeline_mode": worker.backend.mode,
             "ort_providers": worker.backend._ort_provider_names,
+            "trt_execution": evidence,
+            "verified_trt_fp16": verified,
+            "session_providers": {
+                k: v.get_providers() if v is not None else []
+                for k, v in (
+                    ("pose", worker.backend._pose_ort),
+                    ("dyad", worker.backend._dyad_ort),
+                    ("video", worker.backend._vmae_ort),
+                    ("yunet", worker.backend.native.get("yunet_mit")),
+                )
+            },
+            "yunet_ready": worker.privacy_blur.yunet_ready,
+            "clock_offset_ms": getattr(worker, "_offset_ms", None),
+            "last_frame_utc": worker.last_frame_utc,
+            "camera_ok": worker._running and worker._tamper_ok,
+            "auth_mode": app.state.access.mode,
+            "shadow_mode": config.device.shadow_mode,
             "nvdec_active": worker._nvdec_active,
             "models": models,
             "inference_pack_ready": {"onnx": ready_onnx, "trt": ready_trt},
@@ -199,6 +247,9 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
 
     app.include_router(stream_api.router)
     app.include_router(events_api.router)
+    app.include_router(operations.router)
+    app.include_router(access.router)
+    app.include_router(camera.router)
     app.include_router(notifications_api.router)
     app.include_router(training_api.router)
 
@@ -215,4 +266,17 @@ def create_app(db_path_override: str | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+_default_app: FastAPI | None = None
+_default_app_lock = threading.Lock()
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy PEP 562 entrypoint for `uvicorn backend.app.main:app` without eager model loading."""
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            with _default_app_lock:
+                if _default_app is None:
+                    _default_app = create_app()
+        return _default_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

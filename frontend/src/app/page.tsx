@@ -1,228 +1,275 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Bell, BellOff, Play, ShieldCheck, Square, Upload, Video, Wifi, WifiOff } from "lucide-react";
+import { EventPanel } from "@/components/EventPanel";
+import { LiveMetricsBar } from "@/components/LiveMetricsBar";
+import { PrivateLive } from "@/components/PrivateLive";
+import { useUser } from "@/components/Session";
+import { useLiveAlerts, useLiveTelemetry } from "@/components/LiveProvider";
+import { fetchSamples, getLiveMjpegUrl, setStreamDisplay, startStream, stopStream, uploadSampleVideo } from "@/lib/api";
+import { getEventsPage } from "@/lib/operations";
 import {
-  Bell,
-  BellOff,
-  CheckCircle2,
-  Play,
-  ShieldCheck,
-  Square,
-  Upload,
-  Video,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
-import {
-  isAlertsEnabledSaved,
-  requestAlertPermission,
-  setAlertsEnabledSaved,
-  triggerDesktopOrMobileAlert,
-} from "@/lib/alerts";
-import {
-  fetchEvents,
-  fetchSamples,
-  getLiveMjpegUrl,
-  getLiveWsUrl,
-  isSafeMediaPath,
-  startStream,
-  stopStream,
-  submitEventReview,
-  uploadSampleVideo,
-} from "@/lib/api";
-import {
-  formatVietnamTime,
-  getAlertPresentation,
-  getConfirmButtonLabel,
-  getEventKindLabel,
-  getReviewBadgeClass,
-  getReviewStateLabel,
-  getSampleCategoryLabel,
-  isAlertNotifiable,
-  isAlertUrgent,
+  formatVietnamTime, getAlertPresentation, getEventKindLabel, getSampleCategoryLabel, isAlertNotifiable,
+  isOpen, reviewLabel,
 } from "@/lib/labels";
-import type {
-  EventRecord,
-  LiveTelemetryFrame,
-  SampleClipInfo,
-  StreamSourceType,
-} from "@/lib/types";
+import type { EventRecord, EventsPage, LiveTelemetryFrame, SampleClipInfo, StreamSourceType } from "@/lib/types";
+
+function computeLiveHealth(
+  telemetry: LiveTelemetryFrame | null,
+  connected: boolean,
+  mediaFailed: boolean,
+) {
+  const streamRunning = Boolean(telemetry?.stream_running);
+  const lastFrame = telemetry?.last_frame_utc;
+  const fresh = Boolean(
+    telemetry && lastFrame && Date.parse(telemetry.timestamp_utc) - Date.parse(lastFrame) <= 10000,
+  );
+  const visible = connected && streamRunning && fresh && !mediaFailed;
+  const healthy = Boolean(visible && telemetry?.tamper_ok);
+  const status = !connected
+    ? "Đang nối lại"
+    : !streamRunning
+      ? "Chưa giám sát"
+      : !visible
+        ? "Đã mất tín hiệu"
+        : !healthy
+          ? "Cần kiểm tra camera"
+          : telemetry?.source_type === "video_file"
+            ? "Đang phát video mẫu"
+            : "Đang giám sát";
+  return { streamRunning, lastFrame, fresh, visible, healthy, status };
+}
+
+function LiveLastFrameText() {
+  const { telemetry } = useLiveTelemetry();
+  const lastFrame = telemetry?.last_frame_utc;
+  return (
+    <p className="cw-muted">
+      Hình gần nhất · {lastFrame ? formatVietnamTime(lastFrame) : "Chưa nhận được hình"}
+    </p>
+  );
+}
+
+function LiveStatusBadge({ mediaFailed }: { mediaFailed: boolean }) {
+  const { connected } = useLiveAlerts();
+  const { telemetry } = useLiveTelemetry();
+  const { healthy, status } = computeLiveHealth(telemetry, connected, mediaFailed);
+  return (
+    <span
+      className={`cw-badge items-center gap-1.5 ${
+        healthy
+          ? "border-emerald-700/30 text-emerald-800 dark:text-emerald-300"
+          : "border-amber-700/30 text-amber-800 dark:text-amber-300"
+      }`}
+    >
+      {healthy ? <Wifi size={14} /> : <WifiOff size={14} />} {status}
+    </span>
+  );
+}
+
+function LiveAlertBanner({ mediaFailed }: { mediaFailed: boolean }) {
+  const { connected } = useLiveAlerts();
+  const { telemetry } = useLiveTelemetry();
+  const { healthy } = computeLiveHealth(telemetry, connected, mediaFailed);
+  if (!healthy || !telemetry) return null;
+  const presentation = getAlertPresentation(telemetry.alert_level);
+  return (
+    <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${presentation.barClass}`}>
+      <div>
+        <p className="text-sm font-semibold">{presentation.label}</p>
+        <p className="mt-1 text-xs">{presentation.description}</p>
+      </div>
+      <p className="text-xs font-medium">
+        {telemetry.people_count} người trong hình · {telemetry.active_pairs} cặp tương tác gần
+      </p>
+    </div>
+  );
+}
+
+function LiveVideoStage({
+  control,
+  busy,
+  streamNonce,
+  mediaFailed,
+  onMediaError,
+  onVisibilityLost,
+  allowPrivateLive,
+}: {
+  control: boolean;
+  busy: boolean;
+  streamNonce: number;
+  mediaFailed: boolean;
+  onMediaError: () => void;
+  onVisibilityLost: () => void;
+  allowPrivateLive: boolean;
+}) {
+  const { connected } = useLiveAlerts();
+  const { telemetry } = useLiveTelemetry();
+  const { streamRunning, visible, healthy, status } = computeLiveHealth(telemetry, connected, mediaFailed);
+  const wasVisible = useRef(false);
+
+  useEffect(() => {
+    if (wasVisible.current && !visible) onVisibilityLost();
+    wasVisible.current = visible;
+  }, [visible, onVisibilityLost]);
+
+  return (
+    <>
+      <div className="relative flex aspect-video items-center justify-center bg-stone-900">
+        {visible ? (
+          <img
+            key={streamNonce}
+            src={getLiveMjpegUrl(streamNonce)}
+            onError={onMediaError}
+            alt="Hình ảnh giám sát trực tiếp"
+            className="h-full w-full object-contain"
+          />
+        ) : (
+          <div className="space-y-2 px-6 text-center text-stone-300">
+            <Video className="mx-auto h-8 w-8 opacity-60" strokeWidth={1.5} />
+            <p className="text-sm font-medium">{status}</p>
+            <p className="text-xs text-stone-400">
+              {!streamRunning && connected && control
+                ? "Chọn nguồn bên dưới rồi nhấn Bắt đầu."
+                : control
+                  ? "Đang chờ hình mới từ thiết bị."
+                  : "Liên hệ người trực nếu cần kiểm tra nguồn hình."}
+            </p>
+          </div>
+        )}
+      </div>
+      {allowPrivateLive &&
+        healthy &&
+        !busy &&
+        (telemetry?.source_type === "rtsp" || telemetry?.source_type === "webcam") && (
+          <PrivateLive key={telemetry.source_type} />
+        )}
+    </>
+  );
+}
 
 export default function LiveMonitorPage() {
-  const [telemetry, setTelemetry] = useState<LiveTelemetryFrame | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
+  const user = useUser();
+  const control = user.role !== "board";
+  const {
+    connected,
+    enabled: alertsEnabled,
+    desktop,
+    toggle,
+    soundBlocked,
+    syncFailed,
+    shadowMode,
+    streamRunning,
+    latestEventId: lastId,
+    sourceType: activeSourceType,
+    anonymizeFaces: liveAnonymizeFaces,
+    showOverlay: liveShowOverlay,
+    sourceStopped,
+  } = useLiveAlerts();
   const [samples, setSamples] = useState<SampleClipInfo[]>([]);
-  const [recentEvents, setRecentEvents] = useState<EventRecord[]>([]);
-  const [selectedEvent, setSelectedEvent] = useState<EventRecord | null>(null);
-  const [drawerTab, setDrawerTab] = useState<"pending" | "history">("pending");
-
+  const [drawer, setDrawer] = useState<"open" | "closed">("open");
+  const [list, setList] = useState<EventsPage | null>(null);
+  const [urgentEntry, setUrgentEntry] = useState<EventRecord | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [selected, setSelected] = useState<EventRecord | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [sourceType, setSourceType] = useState<StreamSourceType>("video_file");
   const [sourceUri, setSourceUri] = useState("");
   const [anonymizeFaces, setAnonymizeFaces] = useState(true);
+  const [showOverlay, setShowOverlay] = useState(false);
+  const [privacyBusy, setPrivacyBusy] = useState(false);
   const [fallChannel, setFallChannel] = useState(true);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [reviewBusy, setReviewBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [streamNonce, setStreamNonce] = useState(1);
-  const [optimisticRunning, setOptimisticRunning] = useState(false);
-  const [alertsEnabled, setAlertsEnabled] = useState(false);
-
-  const wsRef = useRef<WebSocket | null>(null);
+  const [mediaFailed, setMediaFailed] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const lastIncomingEventIdRef = useRef<string | null>(null);
-  const selectedEventIdRef = useRef<string | null>(null);
-  const drawerTabRef = useRef<"pending" | "history">("pending");
-  const alertsEnabledRef = useRef<boolean>(false);
+  const privacySyncHoldRef = useRef(0);
+  const canUpload = user.role === "admin" && user.capabilities?.upload_video;
+  const canTogglePrivacy = user.role === "admin" && user.camera_access;
+  const allowPrivateLive = Boolean(
+    user.mode === "accounts" && user.role === "admin" && user.camera_access && user.clear_live,
+  );
 
   useEffect(() => {
-    const saved = isAlertsEnabledSaved();
-    setAlertsEnabled(saved);
-    alertsEnabledRef.current = saved;
-  }, []);
-
-  useEffect(() => {
-    alertsEnabledRef.current = alertsEnabled;
-  }, [alertsEnabled]);
-
-  const handleToggleAlerts = async () => {
-    if (alertsEnabled) {
-      setAlertsEnabled(false);
-      setAlertsEnabledSaved(false);
-      setNotice("Đã tắt chuông và thông báo trên thiết bị này.");
-      return;
-    }
-    await requestAlertPermission();
-    setAlertsEnabled(true);
-    setAlertsEnabledSaved(true);
-    setNotice("Đã bật chuông và thông báo khi có tình huống cần xác minh.");
-  };
-
-  useEffect(() => {
-    selectedEventIdRef.current = selectedEvent?.event_id ?? null;
-  }, [selectedEvent]);
-
-  useEffect(() => {
-    drawerTabRef.current = drawerTab;
-  }, [drawerTab]);
-
-  const loadInitialData = useCallback(async () => {
-    try {
-      const [sampleRes, eventsRes] = await Promise.all([fetchSamples(), fetchEvents("", 50)]);
-      setSamples(sampleRes.samples);
-      if (sampleRes.samples.length > 0) {
-        setSourceUri((prev) => prev || sampleRes.samples[0].path);
-      }
-      setRecentEvents(eventsRes);
-      const firstPending = eventsRes.find((item) => item.review.review_state === "pending");
-      if (firstPending) {
-        setSelectedEvent((prev) => prev ?? firstPending);
-      } else if (eventsRes.length > 0) {
-        setSelectedEvent((prev) => prev ?? eventsRes[0]);
-      }
-    } catch {
-      // keep calm UI state until backend responds
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadInitialData();
-    const onFocus = () => {
-      void fetchEvents("", 50)
-        .then((list) => {
-          setRecentEvents(list);
-          setSelectedEvent((prev) => {
-            if (!prev) return list[0] ?? null;
-            return list.find((item) => item.event_id === prev.event_id) ?? prev;
-          });
-        })
-        .catch(() => {});
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [loadInitialData]);
+    if (!control) return;
+    fetchSamples()
+      .then((data) => {
+        setSamples(data.samples);
+        if (data.samples.length) setSourceUri((prev) => prev || data.samples[0].path);
+      })
+      .catch(() => setNotice("Không tải được danh sách video mẫu."));
+  }, [control]);
 
   useEffect(() => {
     let active = true;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const connect = () => {
-      if (!active) return;
+    let fetching = false;
+    async function load() {
+      if (fetching) return;
+      fetching = true;
       try {
-        const ws = new WebSocket(getLiveWsUrl());
-        wsRef.current = ws;
-        ws.onopen = () => {
-          if (active) setWsConnected(true);
-        };
-        ws.onmessage = (ev) => {
-          if (!active) return;
-          try {
-            const frame = JSON.parse(String(ev.data)) as LiveTelemetryFrame;
-            setTelemetry(frame);
-            setOptimisticRunning(frame.stream_running);
-            if (frame.latest_event) {
-              const incoming = frame.latest_event;
-              const isBrandNew = incoming.event_id !== lastIncomingEventIdRef.current;
-              if (isBrandNew) {
-                const hadPrev = lastIncomingEventIdRef.current !== null;
-                lastIncomingEventIdRef.current = incoming.event_id;
-                if (
-                  drawerTabRef.current === "pending" &&
-                  incoming.review.review_state === "pending"
-                ) {
-                  setSelectedEvent(incoming);
-                }
-                if (
-                  hadPrev &&
-                  alertsEnabledRef.current &&
-                  incoming.review.review_state === "pending" &&
-                  isAlertNotifiable(incoming.level)
-                ) {
-                  const pres = getAlertPresentation(incoming.level);
-                  triggerDesktopOrMobileAlert(
-                    `ChildWatch — ${pres.label}`,
-                    incoming.message,
-                    isAlertUrgent(incoming.level)
-                  );
-                }
-              } else if (selectedEventIdRef.current === incoming.event_id) {
-                // Keep currently viewed event updated in place (e.g. clip_state: building_async -> ready)
-                setSelectedEvent(incoming);
-              }
-              setRecentEvents((prev) => {
-                const exists = prev.some((item) => item.event_id === incoming.event_id);
-                if (exists) {
-                  return prev.map((item) =>
-                    item.event_id === incoming.event_id ? incoming : item
-                  );
-                }
-                return [incoming, ...prev].slice(0, 50);
-              });
-            }
-          } catch {
-            // ignore malformed frame
-          }
-        };
-        ws.onclose = () => {
-          if (!active) return;
-          setWsConnected(false);
-          reconnectTimer = setTimeout(connect, 2500);
-        };
-        ws.onerror = () => {
-          ws.close();
-        };
+        const [data, entries] = await Promise.all([
+          getEventsPage({ state: drawer }, 0, 15),
+          getEventsPage({ kind: "restricted_entry", state: "pending", report: true }, 0, 15).catch(() => null),
+        ]);
+        if (!active) return;
+        setUrgentEntry((entries ?? data).items.find((e) => e.zone && isAlertNotifiable(e, false)) ?? null);
+        setList(data);
+        setFailed(false);
+        setSelected((prev) =>
+          prev && data.items.some((row) => row.event_id === prev.event_id) ? prev : data.items[0] ?? null,
+        );
       } catch {
-        setWsConnected(false);
+        if (active) {
+          setFailed(true);
+          setList(null);
+          setSelected(null);
+          setUrgentEntry(null);
+        }
+      } finally {
+        fetching = false;
       }
-    };
-
-    connect();
+    }
+    void load();
+    const timer = window.setInterval(load, 15000);
+    window.addEventListener("focus", load);
     return () => {
       active = false;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      wsRef.current?.close();
+      clearInterval(timer);
+      window.removeEventListener("focus", load);
     };
-  }, []);
+  }, [drawer, refresh, lastId, connected]);
+
+  useEffect(() => {
+    if (!mediaFailed) return;
+    const retry = window.setTimeout(() => {
+      setMediaFailed(false);
+      setStreamNonce((v) => v + 1);
+    }, 3500);
+    return () => clearTimeout(retry);
+  }, [mediaFailed]);
+
+  useEffect(() => {
+    if (privacyBusy) return;
+    const sync = () => {
+      if (typeof liveAnonymizeFaces === "boolean") setAnonymizeFaces(liveAnonymizeFaces);
+      if (typeof liveShowOverlay === "boolean") setShowOverlay(liveShowOverlay);
+    };
+    const waitMs = privacySyncHoldRef.current - Date.now();
+    if (waitMs <= 0) {
+      sync();
+      return;
+    }
+    const timer = window.setTimeout(sync, waitMs + 10);
+    return () => clearTimeout(timer);
+  }, [liveAnonymizeFaces, liveShowOverlay, privacyBusy]);
+
+  const handleMediaError = useCallback(() => setMediaFailed(true), []);
+  const handleVisibilityLost = useCallback(() => setStreamNonce((n) => n + 1), []);
+
+  const activeSampleName = samples.find((s) => s.path === sourceUri)?.name ?? "";
 
   const handleSourceTypeChange = (nextType: StreamSourceType) => {
     setSourceType(nextType);
@@ -236,11 +283,15 @@ export default function LiveMonitorPage() {
     }
   };
 
-  const startWithUri = async (nextType: StreamSourceType, uri: string) => {
+  const startWithUri = async (nextType: StreamSourceType, uri: string): Promise<boolean> => {
     const trimmed = uri.trim();
-    if (!trimmed) {
-      setNotice("Vui lòng chọn video mẫu, tải video từ máy hoặc nhập địa chỉ nguồn hình ảnh.");
-      return;
+    if (
+      !trimmed ||
+      (nextType === "webcam" && !/^\d+$/.test(trimmed)) ||
+      (nextType === "rtsp" && !/^rtsps?:\/\/[^\s]+$/i.test(trimmed))
+    ) {
+      setNotice("Vui lòng chọn video mẫu hoặc nhập đúng địa chỉ nguồn hình ảnh.");
+      return false;
     }
     setBusy(true);
     setNotice(null);
@@ -248,13 +299,15 @@ export default function LiveMonitorPage() {
       await startStream({
         source_type: nextType,
         source_uri: trimmed,
-        anonymize_faces: anonymizeFaces,
+        anonymize_faces: canTogglePrivacy ? anonymizeFaces : true,
         fall_channel_enabled: fallChannel,
       });
-      setOptimisticRunning(true);
+      setMediaFailed(false);
       setStreamNonce((n) => n + 1);
+      return true;
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Không thể khởi động nguồn hình ảnh.");
+      setNotice(err instanceof Error && err.message ? err.message : "Không thể khởi động nguồn hình ảnh.");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -264,10 +317,41 @@ export default function LiveMonitorPage() {
     await startWithUri(sourceType, sourceUri);
   };
 
-  const handleSelectSample = async (nextUri: string) => {
-    setSourceUri(nextUri);
-    if (streamRunning && nextUri) {
-      await startWithUri("video_file", nextUri);
+  const handleToggleAnonymize = async (nextValue: boolean) => {
+    privacySyncHoldRef.current = Date.now() + 900;
+    setAnonymizeFaces(nextValue);
+    setNotice(null);
+    setPrivacyBusy(true);
+    try {
+      const updated = await setStreamDisplay({ anonymize_faces: nextValue });
+      privacySyncHoldRef.current = Date.now() + 900;
+      setAnonymizeFaces(updated.anonymize_faces);
+      setShowOverlay(updated.show_overlay);
+    } catch (err) {
+      privacySyncHoldRef.current = 0;
+      setAnonymizeFaces(liveAnonymizeFaces ?? true);
+      setNotice(err instanceof Error && err.message ? err.message : "Không thể cập nhật chế độ che mặt.");
+    } finally {
+      setPrivacyBusy(false);
+    }
+  };
+
+  const handleToggleOverlay = async (nextValue: boolean) => {
+    privacySyncHoldRef.current = Date.now() + 900;
+    setShowOverlay(nextValue);
+    setNotice(null);
+    setPrivacyBusy(true);
+    try {
+      const updated = await setStreamDisplay({ show_overlay: nextValue });
+      privacySyncHoldRef.current = Date.now() + 900;
+      setShowOverlay(updated.show_overlay);
+      setAnonymizeFaces(updated.anonymize_faces);
+    } catch (err) {
+      privacySyncHoldRef.current = 0;
+      setShowOverlay(liveShowOverlay ?? false);
+      setNotice(err instanceof Error && err.message ? err.message : "Không thể bật khung nhận diện trực quan.");
+    } finally {
+      setPrivacyBusy(false);
     }
   };
 
@@ -282,9 +366,10 @@ export default function LiveMonitorPage() {
       setSamples((prev) => [uploaded, ...prev.filter((item) => item.path !== uploaded.path)]);
       setSourceType("video_file");
       setSourceUri(uploaded.path);
-      await startWithUri("video_file", uploaded.path);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Không thể tải video từ máy.");
+      const started = await startWithUri("video_file", uploaded.path);
+      if (started) setNotice(`Đã tải video "${uploaded.name}" và bắt đầu phát.`);
+    } catch {
+      setNotice("Không thể tải video từ máy.");
     } finally {
       setUploading(false);
     }
@@ -295,497 +380,316 @@ export default function LiveMonitorPage() {
     setNotice(null);
     try {
       await stopStream();
-      setOptimisticRunning(false);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Không thể dừng luồng giám sát.");
+      sourceStopped();
+    } catch {
+      setNotice("Không thể dừng luồng giám sát.");
     } finally {
       setBusy(false);
     }
   };
 
-  const pendingDrawerEvents = recentEvents.filter((ev) => ev.review.review_state === "pending");
-  const historyDrawerEvents = recentEvents.filter((ev) => ev.review.review_state !== "pending");
-  const drawerEvents = drawerTab === "pending" ? pendingDrawerEvents : historyDrawerEvents;
-  const displayedEvent =
-    selectedEvent && drawerEvents.some((ev) => ev.event_id === selectedEvent.event_id)
-      ? selectedEvent
-      : drawerEvents[0] ?? null;
-
-  const handleQuickReview = async (
-    reviewState: "confirmed_violence" | "playful" | "false_positive"
-  ) => {
-    if (!displayedEvent) return;
-    setReviewBusy(true);
-    try {
-      const updated = await submitEventReview(displayedEvent.event_id, {
-        review_state: reviewState,
-        note: displayedEvent.review.note ?? "",
-      });
-      const updatedList = recentEvents.map((item) =>
-        item.event_id === updated.event_id ? updated : item
-      );
-      setRecentEvents(updatedList);
-      if (drawerTab === "pending") {
-        const nextPending =
-          updatedList.find((item) => item.review.review_state === "pending") ?? null;
-        setSelectedEvent(nextPending);
-      } else {
-        setSelectedEvent(updated);
-      }
-      const label = getReviewStateLabel(updated.review.review_state, updated.event_kind);
-      setNotice(`Đã lưu "${label}" và chuyển sự kiện sang Lịch sử đã xác nhận.`);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Không thể lưu kết quả xác minh.");
-    } finally {
-      setReviewBusy(false);
-    }
-  };
-
-  const streamRunning = optimisticRunning || (telemetry?.stream_running ?? false);
-  const presentation = getAlertPresentation(telemetry?.alert_level);
-  const connectionText = !wsConnected
-    ? "Mất tín hiệu"
-    : telemetry?.tamper_ok === false
-      ? "Cần kiểm tra ống kính"
-      : streamRunning
-        ? "Đang giám sát"
-        : "Thiết bị ổn định";
+  function switchDrawer(state: "open" | "closed") {
+    if (state === drawer) return;
+    setDrawer(state);
+    setSelected(null);
+    setList(null);
+  }
 
   return (
-    <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-cream-border dark:border-graphite-border pb-4">
+    <div className="cw-page">
+      <header className="cw-header">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Giám sát Khu vực Chính</h1>
-          <p className="text-sm text-cream-muted dark:text-graphite-muted mt-0.5">
-            Theo dõi trực tiếp, tự động bảo vệ danh tính khuôn mặt và thông báo cần xác minh.
-          </p>
+          <h1 className="cw-title">Giám sát khu vực chính</h1>
+          <LiveLastFrameText />
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => void handleToggleAlerts()}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
-              alertsEnabled
-                ? "bg-cream-ink text-cream-surface border-cream-ink dark:bg-graphite-ink dark:text-graphite-canvas dark:border-graphite-ink"
-                : "bg-cream-surface text-cream-ink border-cream-border dark:bg-graphite-surface dark:text-graphite-ink dark:border-graphite-border"
-            }`}
-          >
-            {alertsEnabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
-            <span>{alertsEnabled ? "Đang bật chuông báo" : "Bật chuông báo"}</span>
+        <div className="flex flex-wrap items-center gap-3">
+          {shadowMode && <span className="cw-warning">Chạy thử im lặng</span>}
+          <button className="cw-button" type="button" aria-pressed={alertsEnabled} onClick={toggle}>
+            {alertsEnabled ? <Bell size={15} /> : <BellOff size={15} />}
+            {alertsEnabled ? "Tắt chuông" : "Bật chuông"}
           </button>
-
-          <span
-            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
-              wsConnected && telemetry?.tamper_ok !== false
-                ? "bg-emerald-900/10 text-emerald-800 border-emerald-700/20 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400/25"
-                : "bg-rose-900/10 text-rose-800 border-rose-700/25 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/30"
-            }`}
-          >
-            {wsConnected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            <span>{connectionText}</span>
-          </span>
+          <LiveStatusBadge mediaFailed={mediaFailed} />
         </div>
       </header>
-
-      <div className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${presentation.barClass}`}>
-        <div>
-          <p className="text-sm font-semibold">{presentation.label}</p>
-          <p className="text-xs opacity-85 mt-0.5">{presentation.description}</p>
-        </div>
-        <div className="flex items-center gap-4 text-xs font-medium">
-          <span>Số người trong khung hình: {telemetry?.people_count ?? 0}</span>
-          <span>Cặp tương tác gần: {telemetry?.active_pairs ?? 0}</span>
-        </div>
+      <div className="cw-muted flex flex-wrap gap-x-4 gap-y-1" role="status">
+        <span>
+          Chuông trên trang ·{" "}
+          {alertsEnabled
+            ? soundBlocked
+              ? "Trình duyệt chặn âm thanh, hãy bật lại chuông"
+              : "Đã bật"
+            : "Đang tắt"}
+        </span>
+        {alertsEnabled && (
+          <span>
+            Thông báo trình duyệt ·{" "}
+            {desktop === "granted"
+              ? "Đã cấp quyền"
+              : desktop === "failed"
+                ? "Không tạo được, hãy dùng ứng dụng nhận tin"
+                : desktop === "unsupported"
+                  ? "Thiết bị không hỗ trợ"
+                  : desktop === "denied"
+                    ? "Đã bị chặn"
+                    : "Chưa cấp quyền"}
+          </span>
+        )}
+        <span>
+          Tin khi khóa máy ·{" "}
+          {user.lan_route === "personal"
+            ? "Đã cấu hình kênh cá nhân, cần đăng ký trên ứng dụng nhận tin"
+            : user.lan_route === "desk"
+              ? "Dùng kênh bàn trực, cần đăng ký nhận tin"
+              : user.lan_route === "missing"
+                ? "Chưa cấu hình kênh, hãy báo quản trị viên"
+                : "Cần đăng ký kênh trực riêng"}
+        </span>
       </div>
-
-      {notice && (
-        <div className="rounded-lg border border-amber-700/30 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
-          <span>{notice}</span>
-          <div className="flex items-center gap-3">
-            {drawerTab === "pending" && historyDrawerEvents.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab("history");
-                  setSelectedEvent(historyDrawerEvents[0] ?? null);
-                }}
-                className="text-xs font-medium underline"
-              >
-                Xem lịch sử đã xác nhận
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              className="text-xs opacity-80"
-            >
-              Đóng
-            </button>
+      {syncFailed && <p className="cw-warning">Chưa đối chiếu được phiếu chờ nhận. Đang thử lại.</p>}
+      {urgentEntry?.zone && (
+        <div role="alert" className={`cw-header rounded-xl border p-3 text-sm ${getAlertPresentation(urgentEntry.level).barClass}`}>
+          <div className="min-w-0 break-words">
+            <strong>
+              {urgentEntry.zone.unknown_entry ? "Phát hiện người trong vùng cấm" : "Có người vào vùng cấm"} ·{" "}
+              {urgentEntry.zone.name}
+            </strong>
+            <p>
+              {urgentEntry.camera_id} · {formatVietnamTime(urgentEntry.timestamps.onset_utc)} · Chờ nhận
+            </p>
           </div>
+          <a className="cw-button" href={`/events/?id=${encodeURIComponent(urgentEntry.event_id)}`}>
+            Mở phiếu khẩn
+          </a>
         </div>
       )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-8 space-y-4">
-          <div className="rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface overflow-hidden">
-            <div className="aspect-video bg-stone-900 relative flex items-center justify-center">
-              {streamRunning ? (
-                <img
-                  src={getLiveMjpegUrl(streamNonce)}
-                  alt="Hình ảnh giám sát trực tiếp"
-                  className="w-full h-full object-contain"
-                />
-              ) : (
-                <div className="text-center px-6 py-12 text-stone-300 space-y-2">
-                  <Video className="w-8 h-8 mx-auto opacity-60" strokeWidth={1.5} />
-                  <p className="text-sm font-medium">Chưa bật luồng hình ảnh</p>
-                  <p className="text-xs text-stone-400">
-                    Chọn nguồn bên dưới rồi nhấn Bắt đầu giám sát.
-                  </p>
+      <LiveAlertBanner mediaFailed={mediaFailed} />
+      {notice && (
+        <div role="status" className="cw-card flex items-center justify-between gap-3 p-3 text-sm">
+          <span>{notice}</span>
+          <button className="shrink-0 underline" onClick={() => setNotice(null)}>
+            Đóng
+          </button>
+        </div>
+      )}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        <section className="cw-card relative overflow-hidden lg:col-span-7 xl:col-span-8">
+          <LiveVideoStage
+            control={control}
+            busy={busy}
+            streamNonce={streamNonce}
+            mediaFailed={mediaFailed}
+            onMediaError={handleMediaError}
+            onVisibilityLost={handleVisibilityLost}
+            allowPrivateLive={allowPrivateLive}
+          />
+          <LiveMetricsBar />
+          <div className="space-y-4 border-t border-cream-border p-4 dark:border-graphite-border">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="flex items-center gap-2">
+                <ShieldCheck size={15} className="text-emerald-700 dark:text-emerald-400" />
+                {anonymizeFaces
+                  ? "Xem trực tiếp và bằng chứng lưu đều che mặt · Không thu âm"
+                  : "Đang tắt che mặt xem trực tiếp · Ảnh và đoạn phim lưu vẫn luôn che mặt · Không thu âm"}
+              </span>
+              {(canTogglePrivacy || (control && !streamRunning)) && (
+                <div className="flex flex-wrap items-center gap-4">
+                  {canTogglePrivacy && (
+                    <>
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          disabled={busy || privacyBusy}
+                          checked={anonymizeFaces}
+                          onChange={(e) => void handleToggleAnonymize(e.target.checked)}
+                        />
+                        Che mặt xem trực tiếp
+                      </label>
+                      <label className={`flex items-center gap-2 ${!streamRunning ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}>
+                        <input
+                          type="checkbox"
+                          disabled={busy || privacyBusy || !streamRunning}
+                          checked={showOverlay}
+                          onChange={(e) => void handleToggleOverlay(e.target.checked)}
+                        />
+                        Khung nhận diện trực quan
+                      </label>
+                    </>
+                  )}
+                  {control && !streamRunning && (
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={fallChannel}
+                        onChange={(e) => setFallChannel(e.target.checked)}
+                      />
+                      Theo dõi té ngã
+                    </label>
+                  )}
                 </div>
               )}
             </div>
-
-            <div className="p-4 border-t border-cream-border dark:border-graphite-border space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                <div className="md:col-span-4 space-y-1.5">
-                  <label className="block text-xs font-medium text-cream-muted dark:text-graphite-muted">
-                    Nguồn hình ảnh
-                  </label>
-                  <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-cream-canvas dark:bg-graphite-canvas border border-cream-border dark:border-graphite-border">
+            {control &&
+              (streamRunning ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-sm">
+                    {activeSourceType === "video_file"
+                      ? `Video mẫu${activeSampleName ? ` · ${activeSampleName}` : ""}`
+                      : activeSourceType === "webcam"
+                        ? "Webcam"
+                        : "Camera mạng"}
+                  </span>
+                  <button
+                    className="cw-button shrink-0 text-rose-800 dark:text-rose-300"
+                    disabled={busy || uploading}
+                    onClick={handleStop}
+                  >
+                    <Square size={14} /> Dừng phát
+                  </button>
+                </div>
+              ) : (
+                <div className="grid items-end gap-3 sm:grid-cols-[1fr_auto]">
+                  <div className="col-span-full grid grid-cols-3 gap-1 rounded-lg bg-cream-canvas p-1 dark:bg-graphite-canvas">
                     {(
                       [
-                        { id: "video_file", label: "Video mẫu" },
-                        { id: "webcam", label: "Webcam" },
-                        { id: "rtsp", label: "Camera mạng" },
+                        ["video_file", "Video mẫu"],
+                        ["webcam", "Webcam"],
+                        ["rtsp", "Camera mạng"],
                       ] as const
-                    ).map((opt) => (
+                    ).map(([id, label]) => (
                       <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => handleSourceTypeChange(opt.id)}
-                        className={`py-1.5 px-2 rounded-md text-xs font-medium transition-colors ${
-                          sourceType === opt.id
+                        key={id}
+                        disabled={busy || uploading}
+                        aria-pressed={sourceType === id}
+                        className={`rounded-md px-2 py-2 text-xs font-medium ${
+                          sourceType === id
                             ? "bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas"
-                            : "text-cream-muted dark:text-graphite-muted hover:text-cream-ink dark:hover:text-graphite-ink"
+                            : ""
                         }`}
+                        onClick={() => handleSourceTypeChange(id)}
                       >
-                        {opt.label}
+                        {label}
                       </button>
                     ))}
                   </div>
-                </div>
-
-                <div className="md:col-span-5 space-y-1.5">
-                  <label className="block text-xs font-medium text-cream-muted dark:text-graphite-muted">
-                    {sourceType === "video_file"
-                      ? "Chọn video kiểm thử hoặc tải từ máy"
-                      : sourceType === "webcam"
-                        ? "Số thứ tự Webcam"
-                        : "Địa chỉ luồng camera"}
-                  </label>
                   {sourceType === "video_file" ? (
-                    <div className="flex gap-2">
-                      <select
-                        value={sourceUri}
-                        onChange={(e) => void handleSelectSample(e.target.value)}
-                        className="flex-1 min-w-0 h-9 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas px-3 text-sm"
-                      >
-                        {samples.length === 0 && (
-                          <option value="">Chưa có video mẫu trong thư mục</option>
-                        )}
-                        {samples.map((s) => (
-                          <option key={s.id} value={s.path}>
-                            [{getSampleCategoryLabel(s.category)}] {s.name}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept=".mp4,.avi,.mkv,.mov,.webm"
-                        onChange={(e) => void handleUploadFile(e)}
-                        className="hidden"
-                      />
-                      <button
-                        type="button"
-                        disabled={uploading || busy}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="h-9 px-3 shrink-0 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                        title="Chọn tệp video từ máy tính để kiểm thử"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>{uploading ? "Đang tải..." : "Tải video"}</span>
-                      </button>
+                    <div className="flex min-w-0 items-end gap-2">
+                      <label className="cw-field flex-1">
+                        Video kiểm thử
+                        <select
+                          value={sourceUri}
+                          className="cw-input"
+                          disabled={busy || uploading}
+                          onChange={(e) => setSourceUri(e.target.value)}
+                        >
+                          {!samples.length && <option value="">Chưa có video mẫu</option>}
+                          {samples.map((s) => (
+                            <option key={s.id} value={s.path}>
+                              {getSampleCategoryLabel(s.category)} · {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {canUpload && (
+                        <>
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept=".mp4,.avi,.mkv,.mov,.webm"
+                            onChange={handleUploadFile}
+                            hidden
+                          />
+                          <button
+                            className="cw-button shrink-0"
+                            disabled={uploading || busy}
+                            onClick={() => fileInputRef.current?.click()}
+                          >
+                            <Upload size={14} />
+                            {uploading ? "Đang tải…" : "Tải video"}
+                          </button>
+                        </>
+                      )}
                     </div>
                   ) : (
-                    <input
-                      type="text"
-                      value={sourceUri}
-                      onChange={(e) => setSourceUri(e.target.value)}
-                      placeholder={sourceType === "webcam" ? "0" : "rtsp://127.0.0.1:8554/cam1"}
-                      className="w-full h-9 rounded-lg border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas px-3 text-sm"
-                    />
+                    <label className="cw-field">
+                      {sourceType === "webcam" ? "Số thứ tự Webcam" : "Địa chỉ luồng camera"}
+                      <input
+                        className="cw-input"
+                        disabled={busy}
+                        value={sourceUri}
+                        autoComplete="off"
+                        type={sourceType === "rtsp" ? "password" : "text"}
+                        onChange={(e) => setSourceUri(e.target.value)}
+                      />
+                    </label>
                   )}
+                  <button className="cw-primary" disabled={busy || uploading || !connected} onClick={handleStart}>
+                    <Play size={14} /> Bắt đầu
+                  </button>
                 </div>
-
-                <div className="md:col-span-3 flex gap-2">
-                  {!streamRunning ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleStart}
-                      className="flex-1 h-9 rounded-lg bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas text-sm font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Bắt đầu</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleStop}
-                      className="flex-1 h-9 rounded-lg border border-rose-700/40 bg-rose-900/10 text-rose-900 dark:bg-rose-500/20 dark:text-rose-200 text-sm font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Square className="w-3.5 h-3.5" />
-                      <span>Dừng phát</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-6 pt-1 text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={anonymizeFaces}
-                    onChange={(e) => setAnonymizeFaces(e.target.checked)}
-                    className="rounded border-cream-border dark:border-graphite-border"
-                  />
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                  <span>Tự động làm mờ khuôn mặt để bảo vệ quyền riêng tư</span>
-                </label>
-
-                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={fallChannel}
-                    onChange={(e) => setFallChannel(e.target.checked)}
-                    className="rounded border-cream-border dark:border-graphite-border"
-                  />
-                  <span>Theo dõi tình huống té ngã</span>
-                </label>
-              </div>
-            </div>
+              ))}
           </div>
         </section>
-
-        <aside className="lg:col-span-4 rounded-xl border border-cream-border dark:border-graphite-border bg-cream-surface dark:bg-graphite-surface p-4 space-y-4">
-          <div className="space-y-2.5 border-b border-cream-border dark:border-graphite-border pb-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">
-                {drawerTab === "pending" ? "Thông báo chờ xác minh" : "Lịch sử đã xác nhận"}
-              </h2>
-              <span className="text-xs text-cream-muted dark:text-graphite-muted">
-                {drawerEvents.length} bản ghi
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-cream-canvas dark:bg-graphite-canvas border border-cream-border dark:border-graphite-border">
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab("pending");
-                  setSelectedEvent(pendingDrawerEvents[0] ?? null);
-                }}
-                className={`py-1.5 px-2 rounded-md text-xs font-medium transition-colors ${
-                  drawerTab === "pending"
-                    ? "bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas"
-                    : "text-cream-muted dark:text-graphite-muted"
-                }`}
-              >
-                Chờ xác minh ({pendingDrawerEvents.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab("history");
-                  setSelectedEvent(historyDrawerEvents[0] ?? null);
-                }}
-                className={`py-1.5 px-2 rounded-md text-xs font-medium transition-colors ${
-                  drawerTab === "history"
-                    ? "bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas"
-                    : "text-cream-muted dark:text-graphite-muted"
-                }`}
-              >
-                Đã xác nhận ({historyDrawerEvents.length})
-              </button>
-            </div>
+        <aside className="cw-card space-y-4 p-4 lg:col-span-5 xl:col-span-4">
+          <div className="cw-header">
+            <h2 className="text-sm font-semibold">Sự kiện gần đây</h2>
+            <a className="cw-muted underline" href={`/events/?state=${drawer}`}>
+              Xem tất cả
+            </a>
           </div>
-
-          {!displayedEvent ? (
-            <div className="py-10 text-center space-y-2 text-cream-muted dark:text-graphite-muted">
-              <CheckCircle2 className="w-7 h-7 mx-auto opacity-50" strokeWidth={1.5} />
-              <p className="text-sm">
-                {drawerTab === "pending"
-                  ? "Không còn thông báo nào đang chờ xác minh."
-                  : "Chưa có sự kiện nào đã xác nhận."}
-              </p>
-            </div>
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-cream-canvas p-1 dark:bg-graphite-canvas">
+            {(["open", "closed"] as const).map((key) => (
+              <button
+                key={key}
+                className={`rounded-md px-1 py-2 text-xs font-medium ${
+                  drawer === key
+                    ? "bg-cream-ink text-cream-surface dark:bg-graphite-ink dark:text-graphite-canvas"
+                    : ""
+                }`}
+                onClick={() => switchDrawer(key)}
+                aria-pressed={drawer === key}
+              >
+                {key === "open" ? `Đang xử lý (${list?.open_count ?? "—"})` : `Đã kết luận (${list?.closed_count ?? "—"})`}
+              </button>
+            ))}
+          </div>
+          {failed ? (
+            <p className="cw-warning">Chưa tải được sự kiện. Đang thử lại…</p>
+          ) : !selected ? (
+            <p className="cw-muted py-8 text-center">{list ? "Không có sự kiện trong mục này." : "Đang tải…"}</p>
           ) : (
-            <div className="space-y-4">
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium border ${
-                      drawerTab === "pending"
-                        ? getAlertPresentation(displayedEvent.level).badgeClass
-                        : getReviewBadgeClass(displayedEvent.review.review_state)
-                    }`}
-                  >
-                    {drawerTab === "pending"
-                      ? getAlertPresentation(displayedEvent.level).label
-                      : getReviewStateLabel(displayedEvent.review.review_state, displayedEvent.event_kind)}
-                  </span>
-                  <span className="text-xs text-cream-muted dark:text-graphite-muted">
-                    {formatVietnamTime(displayedEvent.timestamps.onset_utc)}
-                  </span>
-                </div>
-                <p className="text-sm font-medium pt-1">{displayedEvent.message}</p>
-                <p className="text-xs text-cream-muted dark:text-graphite-muted">
-                  Tình huống: {getEventKindLabel(displayedEvent.event_kind)} · Trạng thái:{" "}
-                  {getReviewStateLabel(displayedEvent.review.review_state, displayedEvent.event_kind)}
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-cream-muted dark:text-graphite-muted">
-                  3 ảnh chụp đã làm mờ khuôn mặt
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {displayedEvent.privacy.keyframes.filter(isSafeMediaPath).map((kfUrl, idx) => (
-                    <img
-                      key={kfUrl}
-                      src={kfUrl}
-                      alt={`Ảnh sự kiện ${idx + 1}`}
-                      className="w-full aspect-video object-cover rounded-md border border-cream-border dark:border-graphite-border bg-stone-900"
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <p className="text-xs font-medium text-cream-muted dark:text-graphite-muted">
-                  Đoạn phim ngắn đã làm mờ (6 giây)
-                </p>
-                {displayedEvent.privacy.clip_state === "ready" &&
-                isSafeMediaPath(displayedEvent.privacy.clip_url) ? (
-                  <video
-                    key={displayedEvent.privacy.clip_url}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    src={displayedEvent.privacy.clip_url}
-                    className="w-full aspect-video rounded-md border border-cream-border dark:border-graphite-border bg-stone-900"
-                  />
-                ) : (
-                  <div className="rounded-md border border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas px-3 py-4 text-xs text-center text-cream-muted dark:text-graphite-muted">
-                    {displayedEvent.privacy.clip_state === "building_async"
-                      ? "Đang chuẩn bị đoạn phim xem lại..."
-                      : "Chưa có đoạn phim cho sự kiện này."}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-1.5 pt-1">
-                {drawerTab === "history" && (
-                  <p className="text-[11px] text-cream-muted dark:text-graphite-muted">
-                    Đổi lại kết quả xác minh nếu cần:
-                  </p>
-                )}
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={reviewBusy}
-                    onClick={() => void handleQuickReview("confirmed_violence")}
-                    className={`py-2 px-2 rounded-lg border text-xs font-medium disabled:opacity-50 ${
-                      displayedEvent.review.review_state === "confirmed_violence"
-                        ? "border-rose-700 bg-rose-700 text-white dark:border-rose-400 dark:bg-rose-500/40 dark:text-rose-100"
-                        : "border-rose-700/35 bg-rose-900/10 text-rose-900 dark:bg-rose-500/20 dark:text-rose-200"
-                    }`}
-                  >
-                    {getConfirmButtonLabel(displayedEvent.event_kind)}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={reviewBusy}
-                    onClick={() => void handleQuickReview("playful")}
-                    className={`py-2 px-2 rounded-lg border text-xs font-medium disabled:opacity-50 ${
-                      displayedEvent.review.review_state === "playful"
-                        ? "border-sky-700 bg-sky-700 text-white dark:border-sky-400 dark:bg-sky-500/40 dark:text-sky-100"
-                        : "border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas"
-                    }`}
-                  >
-                    Đùa giỡn
-                  </button>
-                  <button
-                    type="button"
-                    disabled={reviewBusy}
-                    onClick={() => void handleQuickReview("false_positive")}
-                    className={`py-2 px-2 rounded-lg border text-xs font-medium disabled:opacity-50 ${
-                      displayedEvent.review.review_state === "false_positive"
-                        ? "border-cream-ink bg-cream-ink text-cream-surface dark:border-graphite-ink dark:bg-graphite-ink dark:text-graphite-canvas"
-                        : "border-cream-border dark:border-graphite-border bg-cream-canvas dark:bg-graphite-canvas"
-                    }`}
-                  >
-                    Báo nhầm
-                  </button>
-                </div>
-              </div>
-            </div>
+            <>
+              <EventPanel
+                key={selected.event_id}
+                initial={selected}
+                onSaved={(updated) => {
+                  setNotice(`Đã lưu phản hồi · ${reviewLabel(updated)}`);
+                  setSelected(isOpen(updated) ? updated : null);
+                  setRefresh((v) => v + 1);
+                }}
+              />
+              <a href={`/events/?id=${encodeURIComponent(selected.event_id)}`} className="cw-muted block underline">
+                Mở phiếu và xem lịch sử
+              </a>
+            </>
           )}
-
-          {drawerEvents.length > 1 && (
-            <div className="border-t border-cream-border dark:border-graphite-border pt-3 space-y-1.5">
-              <p className="text-xs font-medium text-cream-muted dark:text-graphite-muted">
-                {drawerTab === "pending" ? "Các thông báo chờ khác" : "Các sự kiện đã xác nhận"}
-              </p>
-              <div className="space-y-1 max-h-40 overflow-y-auto">
-                {drawerEvents.map((ev) => (
-                  <button
-                    key={ev.event_id}
-                    type="button"
-                    onClick={async () => {
-                      setSelectedEvent(ev);
-                      try {
-                        const fresh = await fetchEvents("", 50);
-                        setRecentEvents(fresh);
-                        const match = fresh.find((item) => item.event_id === ev.event_id);
-                        if (match) setSelectedEvent(match);
-                      } catch {
-                        // keep current selection
-                      }
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-md text-xs flex items-center justify-between transition-colors ${
-                      displayedEvent?.event_id === ev.event_id
-                        ? "bg-cream-canvas dark:bg-graphite-canvas font-medium"
-                        : "hover:bg-cream-canvas/70 dark:hover:bg-graphite-canvas/70"
-                    }`}
-                  >
-                    <span className="truncate pr-2">
-                      {drawerTab === "pending"
-                        ? getEventKindLabel(ev.event_kind)
-                        : `${getEventKindLabel(ev.event_kind)} · ${getReviewStateLabel(
-                            ev.review.review_state,
-                            ev.event_kind
-                          )}`}
-                    </span>
-                    <span className="text-cream-muted dark:text-graphite-muted shrink-0">
-                      {formatVietnamTime(ev.timestamps.onset_utc)}
-                    </span>
-                  </button>
-                ))}
-              </div>
+          {list && list.items.length > 1 && (
+            <div className="max-h-60 space-y-1 overflow-y-auto border-t border-cream-border pt-3 dark:border-graphite-border">
+              {list.items.map((item) => (
+                <button
+                  key={item.event_id}
+                  onClick={() => setSelected(item)}
+                  className={`flex w-full flex-wrap items-center justify-between gap-1 rounded-lg px-2 py-2 text-left text-xs ${
+                    selected?.event_id === item.event_id ? "bg-cream-canvas dark:bg-graphite-canvas" : ""
+                  }`}
+                >
+                  <span className="break-words">
+                    {getEventKindLabel(item.event_kind)}
+                    {item.zone && " · " + item.zone.name} · {reviewLabel(item)}
+                  </span>
+                  <span className="cw-muted">{formatVietnamTime(item.timestamps.onset_utc)}</span>
+                </button>
+              ))}
             </div>
           )}
         </aside>

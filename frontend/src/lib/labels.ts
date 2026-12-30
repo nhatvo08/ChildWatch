@@ -1,4 +1,4 @@
-import type { AlertLevel, EventKind, ReviewState } from "./types";
+import type { AlertLevel, EventKind, EventRecord, ReviewState, Role } from "./types";
 
 export interface StatusPresentation {
   label: string;
@@ -55,8 +55,10 @@ export function getAlertPresentation(level?: AlertLevel | null): StatusPresentat
   return ALERT_PRESENTATIONS[level] ?? ALERT_PRESENTATIONS.NORMAL;
 }
 
-export function isAlertNotifiable(level?: AlertLevel | null): boolean {
-  return level === "YELLOW_REVIEW" || level === "RED_CONFIRMED";
+export function isAlertNotifiable(item: EventRecord, silent: boolean): boolean {
+  if (item.is_demo || item.origin !== "camera" || item.review.review_state !== "pending") return false;
+  if (item.event_kind === "tamper") return true;
+  return item.shadow_mode === false && silent === false && isAlertUrgent(item.level);
 }
 
 export function isAlertUrgent(level?: AlertLevel | null): boolean {
@@ -71,6 +73,8 @@ export function getEventKindLabel(kind: EventKind): string {
       return "Dồn góc / bắt nạt";
     case "fall":
       return "Té ngã cần hỗ trợ";
+    case "restricted_entry":
+      return "Vào vùng cấm";
     case "tamper":
       return "Bất thường tín hiệu";
     default:
@@ -86,12 +90,16 @@ export function getReviewStateLabel(state: ReviewState, eventKind?: EventKind): 
       if (eventKind === "fall") return "Đã xác nhận té ngã";
       if (eventKind === "bullying_corner") return "Đã xác nhận bắt nạt";
       return "Đã xác nhận bạo lực";
+    case "confirmed_entry":
+      return "Đã xác nhận có người vào";
     case "playful":
       return "Đùa giỡn";
     case "false_positive":
       return "Báo nhầm";
     case "acknowledged":
-      return "Đã tiếp nhận";
+      return eventKind === "tamper" ? "Đã nhận sự cố thiết bị" : "Đã nhận · Chờ kết luận";
+    case "uncertain":
+      return "Không chắc · Chờ duyệt tiếp";
     default:
       return "Chờ xác minh";
   }
@@ -99,6 +107,7 @@ export function getReviewStateLabel(state: ReviewState, eventKind?: EventKind): 
 
 export function getReviewBadgeClass(state: ReviewState): string {
   switch (state) {
+    case "confirmed_entry":
     case "confirmed_violence":
       return "bg-rose-900/15 text-rose-900 border-rose-700/35 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40";
     case "playful":
@@ -113,6 +122,7 @@ export function getReviewBadgeClass(state: ReviewState): string {
 }
 
 export function getConfirmButtonLabel(eventKind?: EventKind): string {
+  if (eventKind === "restricted_entry") return "Đúng là có người vào";
   if (eventKind === "fall") return "Xác nhận té ngã";
   if (eventKind === "bullying_corner") return "Xác nhận bắt nạt";
   return "Xác nhận bạo lực";
@@ -131,6 +141,7 @@ export function formatVietnamTime(iso: string): string {
   try {
     const dt = new Date(iso);
     return dt.toLocaleString("vi-VN", {
+      timeZone: "Asia/Ho_Chi_Minh",
       hour12: false,
       day: "2-digit",
       month: "2-digit",
@@ -149,3 +160,24 @@ export const FILTER_LEVEL_OPTIONS: ReadonlyArray<{ value: "" | AlertLevel; label
   { value: "RED_CONFIRMED", label: "Cần xác minh ngay" },
   { value: "YELLOW_REVIEW", label: "Cần chú ý" },
 ];
+
+export const ROLES: Record<Role, string> = {
+  admin: "Quản trị viên", operator: "Giám thị", board: "Ban giám hiệu",
+};
+export const INCIDENT_KINDS = ["fight", "bullying_corner", "fall"] as const;
+export function isOpen(item: EventRecord) {
+  const state = item.review.review_state;
+  return state === "pending" || state === "uncertain" || (state === "acknowledged" && item.event_kind !== "tamper");
+}
+export function reviewLabel(item: EventRecord) {
+  return getReviewStateLabel(item.review.review_state, item.review.verified_kind ?? item.event_kind);
+}
+export function eventSource(item: EventRecord) {
+  return item.origin === "manual" ? "Giáo viên báo" : item.is_demo ? "Video mẫu" : item.shadow_mode ? "Chạy thử im lặng" : "Camera";
+}
+export function schoolTimeInput(now = new Date()) {
+  return new Date(now.getTime() + 7 * 3600_000).toISOString().slice(0, 16);
+}
+export function schoolTimeUtc(value: string) {
+  return new Date(value + "+07:00").toISOString();
+}

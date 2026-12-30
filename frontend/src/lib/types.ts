@@ -9,18 +9,21 @@ export type AlertLevel =
   | "RED_CONFIRMED"
   | "PLAY_VETOED";
 
-export type EventKind = "fight" | "bullying_corner" | "fall" | "tamper";
+export type EventKind = "fight" | "bullying_corner" | "fall" | "tamper" | "restricted_entry";
 
 export type StreamSourceType = "rtsp" | "webcam" | "video_file";
 
 export type ReviewState =
   | "pending"
   | "confirmed_violence"
+  | "confirmed_entry"
   | "playful"
   | "false_positive"
+  | "uncertain"
   | "acknowledged";
 
-export type ClipState = "building_async" | "ready" | "failed" | "purged";
+export type IncidentKind = Exclude<EventKind, "tamper" | "restricted_entry">;
+export type ClipState = "building_async" | "ready" | "partial" | "failed" | "purged";
 
 export type TrainingJobType =
   | "download_dataset"
@@ -34,6 +37,27 @@ export type JobStatus = "queued" | "running" | "completed" | "failed" | "stopped
 
 export type ComputeDevice = "auto" | "cuda" | "cpu";
 
+export type SceneState =
+  | "idle"
+  | "hibernate"
+  | "monitoring"
+  | "watching_pairs"
+  | "verifying_behavior"
+  | "alerting"
+  | "signal_warning";
+
+export type FrameFitMode = "native_16_9" | "letterbox" | "cropped_16_9";
+
+export interface BehaviorLikelihood {
+  violence: number;
+  possible: number;
+  playful: number;
+  normal: number;
+  yellow_threshold: number;
+  red_threshold: number;
+  dominant: "normal" | "playful" | "possible" | "violence";
+}
+
 export interface EventScores {
   dyad_gcn: number;
   videomae_small: number;
@@ -44,13 +68,21 @@ export interface EventScores {
 export interface EventTimestamps {
   onset_utc: string;
   sent_utc: string;
-  ntp_offset_ms: number;
+  ntp_offset_ms: number | null;
 }
 
 export interface EventReview {
   ack_deadline_sec: number;
   review_due_hours: number;
   review_state: ReviewState;
+  ack_by: string | null;
+  ack_at_utc: string | null;
+  reviewed_by: string | null;
+  reviewed_at_utc: string | null;
+  related_by: string | null;
+  verified_kind: IncidentKind | null;
+  overdue: boolean;
+  escalated: boolean;
   training_label: string | null;
   note?: string;
 }
@@ -60,6 +92,15 @@ export interface EventPrivacy {
   face_blurred_ratio: number;
   keyframes: string[];
   clip_state: ClipState;
+  clip_duration_sec: number | null;
+  protected_media: boolean;
+  clip_policy: "legacy_6" | "violence_8_7";
+  clip_before_sec: number | null;
+  clip_after_sec: number | null;
+  clip_start_utc: string | null;
+  clip_end_utc: string | null;
+  clip_gaps_sec: [number, number][];
+  clip_reason?: string | null;
   clip_url: string | null;
   auto_purge_days: number;
 }
@@ -71,8 +112,15 @@ export interface EventRecord {
   device_id: string;
   camera_id: string;
   zone_type: string;
+  zone: {id:string; name:string; count:number; unknown_entry:boolean; exited_utc:string|null} | null;
+  linked_ids: string[];
   level: AlertLevel;
   event_kind: EventKind;
+  shadow_mode: boolean;
+  is_demo: boolean;
+  origin: "camera" | "manual";
+  environment: string;
+  learning_hint?: string | null;
   message: string;
   scores: EventScores;
   timestamps: EventTimestamps;
@@ -91,14 +139,28 @@ export interface DeviceHealth {
 
 export interface LiveTelemetryFrame {
   timestamp_utc: string;
+  last_frame_utc: string | null;
+  shadow_mode: boolean;
   stream_running: boolean;
   source_type: StreamSourceType | null;
   fps_actual: number;
+  target_fps: number;
+  frame_latency_ms: number;
   tier_active: string;
   alert_level: AlertLevel;
+  scene_state: SceneState;
   people_count: number;
   active_pairs: number;
+  faces_blurred_count: number;
+  motion_level: number;
+  top_fusion_score: number | null;
+  behavior_probs: BehaviorLikelihood | null;
+  source_position_sec: number | null;
+  source_duration_sec: number | null;
+  frame_fit_mode: FrameFitMode;
   tamper_ok: boolean;
+  anonymize_faces: boolean;
+  show_overlay: boolean;
   device_health: DeviceHealth;
   latest_event: EventRecord | null;
 }
@@ -122,6 +184,12 @@ export interface StreamStopResponse {
   stopped_at_utc: string;
 }
 
+export interface StreamPrivacyResponse {
+  anonymize_faces: boolean;
+  show_overlay: boolean;
+  stream_running: boolean;
+}
+
 export interface SampleClipInfo {
   id: string;
   name: string;
@@ -135,19 +203,120 @@ export interface SampleListResponse {
 }
 
 export interface EventReviewRequest {
-  review_state: "confirmed_violence" | "playful" | "false_positive" | "acknowledged";
+  review_state: Exclude<ReviewState, "pending">;
   note: string;
+  verified_kind?: IncidentKind;
+  related?: boolean;
 }
 
 export interface EventReviewSummary {
   total: number;
   pending: number;
   confirmed_violence: number;
+  confirmed_entry: number;
   playful: number;
   false_positive: number;
   acknowledged: number;
+  uncertain: number;
   feedback_file_exists: boolean;
   retention_days: number;
+}
+
+export type Role = "admin" | "board" | "operator";
+export interface User {
+  username: string;
+  role: Role;
+  enabled: boolean;
+  camera_access: boolean;
+  clear_live?: boolean;
+  mfa: boolean;
+}
+export interface Capabilities {
+  upload_video: boolean;
+  test_notification: boolean;
+  train: boolean;
+}
+export type LanRoute = "personal" | "desk" | "missing" | "none";
+export interface DutyChannels {
+  desk: boolean;
+  channels: Record<string, { route: LanRoute; group: number }>;
+}
+export interface PendingAlert {
+  event_id: string;
+  event_kind: EventKind;
+  onset_utc: string;
+  zone_name: string | null;
+}
+export interface SessionInfo {
+  capabilities: Capabilities;
+  lan_route: LanRoute;
+  user: User | null;
+  mode: "demo" | "accounts" | "token";
+}
+export interface UserChange extends Omit<User, "mfa"> {
+  password?: string;
+  totp_secret?: string;
+}
+export interface AuditLog {
+  valid: boolean;
+  entries: { at_utc: string; actor: string; action: string; target: string; result: string }[];
+}
+export interface Duty {
+  id: number;
+  starts_at: string;
+  ends_at: string;
+  primary: string;
+  backup: string;
+}
+export interface DailyReport {
+  day: string;
+  total: number;
+  red: number;
+  yellow: number;
+  confirmed_violence: number;
+  playful: number;
+  false_positive: number;
+  pending: number;
+  missed: number;
+  overdue: number;
+  acked_in_time: number;
+  ack_due: number;
+  waiting_ack: number;
+  limited: number;
+  offline_sec: number;
+  observed_sec: number;
+}
+export interface Report {
+  zones: {name:string; total:number; confirmed:number; false_positive:number; mean_ack_sec:number|null; linked:number}[];
+  waiting_delivery: number;
+  last_attempt_utc: string | null;
+  days: number;
+  rows: DailyReport[];
+  shadow_days: number;
+  shadow_mode: boolean;
+  model_version: string;
+}
+export interface EventHistoryEntry {
+  at_utc: string;
+  actor: string;
+  action: string;
+  detail: string;
+}
+export interface EventFilters {
+  report?: boolean;
+  level?: AlertLevel;
+  state?: ReviewState | "open" | "closed" | "overdue";
+  kind?: EventKind;
+  origin?: EventRecord["origin"];
+  start?: string;
+  end?: string;
+}
+export interface EventsPage {
+  items: EventRecord[];
+  total: number;
+  open_count: number;
+  closed_count: number;
+  summary: EventReviewSummary;
 }
 
 export interface DatasetSplitCounts {
@@ -171,6 +340,7 @@ export interface DatasetInfo {
 export interface DatasetsListResponse {
   datasets: DatasetInfo[];
   manifest_present: boolean;
+  audit_status: "verified" | "overlap" | "unknown";
   locked_test_sha256: string | null;
 }
 
@@ -216,6 +386,7 @@ export interface ModelArtifactInfo {
 }
 
 export interface BenchmarkMetricBlock {
+  samples?: number;
   accuracy?: number;
   precision?: number;
   recall?: number;

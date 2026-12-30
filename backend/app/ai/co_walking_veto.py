@@ -72,9 +72,11 @@ class CoWalkingVeto:
         cosine_similarity_min: float = 0.70,
         min_speed_px_per_sec: float = 4.0,
         min_speed_ratio: float = 0.45,
-        yellow_threshold: float = 0.50,
-        red_threshold: float = 0.72,
+        yellow_threshold: float = 0.52,
+        red_threshold: float = 0.86,
         stale_sec: float = 4.0,
+        severe_impact_threshold: float = 0.92,
+        min_motion_samples: int = 3,
     ) -> None:
         self.enabled = bool(enabled)
         self.post_observe_sec = float(post_observe_sec)
@@ -84,6 +86,8 @@ class CoWalkingVeto:
         self.yellow_threshold = float(yellow_threshold)
         self.red_threshold = float(red_threshold)
         self.stale_sec = float(stale_sec)
+        self.severe_impact_threshold = float(severe_impact_threshold)
+        self.min_motion_samples = max(1, int(min_motion_samples))
         self._windows: dict[tuple[int, int], _ObservationWindow] = {}
 
     def evaluate(
@@ -98,7 +102,8 @@ class CoWalkingVeto:
     ) -> VetoDecision:
         """Evaluate a dyad's fusion score and apply 1.5s Co-Walking Veto logic."""
         self._prune_stale(timestamp_sec)
-        score = float(np.clip(fusion_score, 0.0, 1.0))
+        raw_score = float(fusion_score)
+        score = float(np.clip(raw_score, 0.0, 1.0)) if np.isfinite(raw_score) else 0.0
 
         # Immediate fall channel safety override: never veto a confirmed fall.
         if fall_detected:
@@ -123,8 +128,11 @@ class CoWalkingVeto:
             )
 
         if not self.enabled:
+            self._windows.pop(pair_id, None)
             level: AlertLevelLiteral = (
-                "RED_CONFIRMED" if score >= self.red_threshold else "YELLOW_REVIEW"
+                "RED_CONFIRMED"
+                if (score >= self.red_threshold or score >= self.severe_impact_threshold)
+                else "YELLOW_REVIEW"
             )
             return VetoDecision(
                 pair_id=pair_id,
@@ -147,7 +155,7 @@ class CoWalkingVeto:
 
         win.last_update_sec = timestamp_sec
         win.peak_fusion_score = max(win.peak_fusion_score, score)
-        if score >= 0.92:
+        if score >= self.severe_impact_threshold:
             win.severe_impact_seen = True
 
         cos_sim, speed_ratio = compute_velocity_cosine(
@@ -173,15 +181,15 @@ class CoWalkingVeto:
                 reason="observing_post_incident",
             )
 
-        # Observation window completed -> decide veto vs confirmed alert.
+        # Observation window completed -> decide veto vs confirmed alert (Safety-First hard lock).
         self._windows.pop(pair_id, None)
 
-        enough_motion_samples = len(win.cosine_samples) >= 3
         co_walking_detected = (
-            enough_motion_samples
+            len(win.cosine_samples) >= self.min_motion_samples
             and mean_cos >= self.cosine_similarity_min
             and mean_ratio >= self.min_speed_ratio
             and score < self.red_threshold
+            and win.peak_fusion_score < self.red_threshold
             and not win.severe_impact_seen
         )
 
@@ -197,7 +205,7 @@ class CoWalkingVeto:
 
         final_level: AlertLevelLiteral = (
             "RED_CONFIRMED"
-            if win.peak_fusion_score >= self.red_threshold
+            if (win.peak_fusion_score >= self.red_threshold or win.severe_impact_seen)
             else "YELLOW_REVIEW"
         )
         return VetoDecision(
@@ -209,12 +217,36 @@ class CoWalkingVeto:
             reason="confirmed_after_observation",
         )
 
-    def _prune_stale(self, now_sec: float) -> None:
-        stale = [
+    def prune(self, now_sec: float) -> set[tuple[int, int]]:
+        """Remove observation windows older than `stale_sec` and return removed pair IDs."""
+        stale = {
             pid for pid, win in self._windows.items() if now_sec - win.last_update_sec > self.stale_sec
-        ]
+        }
         for pid in stale:
-            del self._windows[pid]
+            self._windows.pop(pid, None)
+        return stale
+
+    def drop(self, pair_id: tuple[int, int]) -> bool:
+        """Explicitly remove an observation window for `pair_id`."""
+        return self._windows.pop(pair_id, None) is not None
+
+    def active_pair_ids(self) -> set[tuple[int, int]]:
+        """Return a snapshot of pair IDs currently holding open observation windows."""
+        return set(self._windows.keys())
+
+    def has_active_windows(self) -> bool:
+        """Return True if any pair currently has an open 1.5s observation window."""
+        return bool(self._windows)
+
+    def get_window_state(self, pair_id: tuple[int, int]) -> tuple[float, float, float] | None:
+        """Return (onset_sec, last_update_sec, peak_fusion_score) for an open window, or None."""
+        win = self._windows.get(pair_id)
+        if win is None:
+            return None
+        return win.onset_sec, win.last_update_sec, win.peak_fusion_score
+
+    def _prune_stale(self, now_sec: float) -> None:
+        self.prune(now_sec)
 
     def reset(self) -> None:
         self._windows.clear()
